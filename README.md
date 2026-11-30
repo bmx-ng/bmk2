@@ -747,6 +747,14 @@ switch GPIO and active level, and an on-chip LDO channel where needed.
 bmk exports these settings to the board header for the storage adapter.
 One-bit profiles remain compatible.
 
+Board profiles with an ESP-Hosted wireless companion describe the companion
+target, supported features, SDIO transport, slot, clock, GPIOs and enable
+polarity. bmk includes hosted dependencies only if the application imports
+Wi-Fi or BLE supported by that profile.
+A profile may choose an alternate MicroSD slot and interface for simultaneous
+hosted wireless and SD access. The ordinary SD configuration is unchanged
+for applications without hosted wireless.
+
 An explicit recognised board is sufficient for normal embedded builds. For
 example, `bmk makeapp -board baguette_s3 app.bmx` infers both `-l esp32` and
 `-g xtensa`. If a name exists in both catalogues, `bmk` asks for `-l pico` or
