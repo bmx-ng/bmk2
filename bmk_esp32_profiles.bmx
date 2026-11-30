@@ -153,7 +153,7 @@ Function Esp32ProfileDynamicFieldValid:Int(section:String, key:String)
 					Esp32ProfileUnsigned(lane) <= 15 Then Return True
 		End If
 		Return key = "type" Or key = "pin" Or key = "count" Or key = "order" Or ..
-			key = "interface" Or key = "controller" Or key = "clock" Or key = "command" Or ..
+			key = "interface" Or key = "controller" Or key = "clock" Or key = "command" Or key = "frequency" Or ..
 			key = "data0" Or key = "data1" Or key = "data2" Or key = "data3" Or ..
 			key = "bus" Or key = "voltage" Or key = "active" Or key = "address" Or ..
 			key = "mdc" Or key = "mdio" Or key = "reset" Or key = "interrupt" Or ..
@@ -161,7 +161,7 @@ Function Esp32ProfileDynamicFieldValid:Int(section:String, key:String)
 			key = "tx_control" Or key = "rx_control" Or ..
 			key = "txd0" Or key = "txd1" Or key = "txd2" Or key = "txd3" Or ..
 			key = "rxd0" Or key = "rxd1" Or key = "rxd2" Or key = "rxd3" Or ..
-			key = "driver" Or key = "width" Or key = "height" Or ..
+			key = "driver" Or (section = "resource.wireless_companion" And (key = "target" Or key = "features")) Or key = "width" Or key = "height" Or ..
 			key = "pixel_format" Or key = "x_offset" Or key = "y_offset" Or ..
 			key = "rotation" Or key = "backlight" Or key = "pixel_clock" Or ..
 			key = "pixel_clock_pin" Or key = "data_enable" Or key = "display_enable" Or ..

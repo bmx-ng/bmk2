@@ -142,7 +142,7 @@ Function Esp32ProfileByteSize:Long(value:String)
 	Return Long(parsed)
 End Function
 
-Function GenerateEsp32BoardHeader:String(profile:TEsp32BoardProfile, buildDir:String)
+Function GenerateEsp32BoardHeader:String(profile:TEsp32BoardProfile, buildDir:String, hostedEnabled:Int = False)
 	Local includeDirectory:String = buildDir + "/board"
 	CreateDir(includeDirectory, True)
 	Local text:String = "#ifndef BLITZMAX_ESP32_BOARD_H~n#define BLITZMAX_ESP32_BOARD_H~n~n"
@@ -164,12 +164,47 @@ Function GenerateEsp32BoardHeader:String(profile:TEsp32BoardProfile, buildDir:St
 	End If
 	Local microsd:TMap = TMap(profile.resources.ValueForKey("resource.microsd"))
 	If microsd
-		text :+ "#define BMX_ESP32_BOARD_SDMMC_CONTROLLER " + Esp32BoardUnsigned(profile, "resource.microsd", microsd, "controller") + "~n"
+		Local sdController:Int = Esp32BoardUnsigned(profile, "resource.microsd", microsd, "controller")
+		Local sdInterface:String = Esp32BoardMapValue(microsd, "interface").ToLower()
+		Local alternate:TMap = TMap(profile.resources.ValueForKey("resource.microsd_hosted"))
+		If hostedEnabled And alternate
+			sdController = Esp32BoardUnsigned(profile, "resource.microsd_hosted", alternate, "controller")
+			sdInterface = Esp32BoardMapValue(alternate, "interface").ToLower()
+			If sdInterface <> "sdmmc_1bit" And sdInterface <> "sdmmc_4bit" Then Throw "Invalid hosted MicroSD interface: " + sdInterface
+		End If
+		text :+ "#define BMX_ESP32_BOARD_SDMMC_CONTROLLER " + sdController + "~n"
 		text :+ "#define BMX_ESP32_BOARD_SDMMC_CLOCK " + profile.PinNumber(Esp32BoardMapValue(microsd, "clock")) + "u~n"
 		text :+ "#define BMX_ESP32_BOARD_SDMMC_COMMAND " + profile.PinNumber(Esp32BoardMapValue(microsd, "command")) + "u~n"
 		text :+ "#define BMX_ESP32_BOARD_SDMMC_DATA0 " + profile.PinNumber(Esp32BoardMapValue(microsd, "data0")) + "u~n"
-		Local data3:String = Esp32BoardMapValue(microsd, "data3")
-		If data3.length Then text :+ "#define BMX_ESP32_BOARD_SDMMC_DATA3 " + profile.PinNumber(data3) + "u~n"
+		For Local lane:Int = 1 To 3
+			Local dataPin:String = Esp32BoardMapValue(microsd, "data" + lane)
+			If dataPin.length Then text :+ "#define BMX_ESP32_BOARD_SDMMC_DATA" + lane + " " + profile.PinNumber(dataPin) + "u~n"
+		Next
+		If sdInterface = "sdmmc_4bit" Then
+			For Local lane:Int = 1 To 3
+				If Not Esp32BoardMapValue(microsd, "data" + lane).length Then Throw "4-bit SDMMC requires data" + lane
+			Next
+			text :+ "#define BMX_ESP32_BOARD_SDMMC_WIDTH 4~n"
+		End If
+		Local frequency:String = Esp32BoardMapValue(microsd, "frequency")
+		If frequency.length Then
+			Local freq:Int = Esp32BoardUnsigned(profile, "resource.microsd", microsd, "frequency")
+			If freq < 400000 Or freq > 40000000 Or freq Mod 1000 Then Throw "SDMMC frequency must be a whole kHz between 400 kHz and 40 MHz"
+			text :+ "#define BMX_ESP32_BOARD_SDMMC_FREQ_KHZ " + (freq / 1000) + "u~n"
+		End If
+		Local power:TMap = TMap(profile.resources.ValueForKey("resource.microsd_power"))
+		If power
+			If Esp32BoardMapValue(power, "type").ToLower() = "on_chip_ldo" Then
+				text :+ "#define BMX_ESP32_BOARD_SDMMC_LDO " + Esp32BoardUnsigned(profile, "resource.microsd_power", power, "controller") + "u~n"
+			End If
+			Local powerPin:String = Esp32BoardMapValue(power, "pin")
+			If powerPin.length Then
+				Local active:String = Esp32BoardMapValue(power, "active").ToLower()
+				If active <> "low" And active <> "high" Then Throw "MicroSD power pin requires active=low or active=high"
+				text :+ "#define BMX_ESP32_BOARD_SDMMC_POWER_PIN " + profile.PinNumber(powerPin) + "u~n"
+				text :+ "#define BMX_ESP32_BOARD_SDMMC_POWER_LEVEL " + Int(active = "high") + "~n"
+			End If
+		End If
 	End If
 	Local ethernet:TMap = TMap(profile.resources.ValueForKey("resource.ethernet"))
 	If ethernet
@@ -192,7 +227,51 @@ Function GenerateEsp32BoardHeader:String(profile:TEsp32BoardProfile, buildDir:St
 	Return includeDirectory
 End Function
 
-Function GenerateEsp32SdkconfigDefaults:String(profile:TEsp32BoardProfile, buildDir:String, mainTaskStackSize:String, bleEnabled:Int = False, ethernetEnabled:Int = False)
+Function Esp32HostedResource:TMap(profile:TEsp32BoardProfile)
+	Local companion:TMap = TMap(profile.resources.ValueForKey("resource.wireless_companion"))
+	If Esp32BoardMapValue(companion, "driver").ToLower() = "esp_hosted" Then Return companion
+	Return Null
+End Function
+
+Function Esp32HostedSdkconfig:String(profile:TEsp32BoardProfile)
+	Const section:String = "resource.wireless_companion"
+	Local companion:TMap = Esp32HostedResource(profile)
+	If Not companion Then Throw "The active board profile has no ESP-Hosted companion"
+	If Esp32BoardMapValue(companion, "interface").ToLower() <> "sdio" Then Throw "Only ESP-Hosted SDIO is implemented"
+	Local target:String = Esp32BoardMapValue(companion, "target").ToLower()
+	Select target
+		Case "esp32", "esp32c5", "esp32c6", "esp32c61"
+		Default
+			Throw "Unsupported ESP-Hosted SDIO companion target '" + target + "'"
+	End Select
+	Local slot:Int = Esp32BoardUnsigned(profile, section, companion, "controller")
+	If slot < 0 Or slot > 1 Then Throw "ESP-Hosted SDIO controller must be 0 or 1"
+	Local frequency:Int = Esp32BoardUnsigned(profile, section, companion, "frequency")
+	If frequency < 400000 Or frequency > 40000000 Or frequency Mod 1000 Then Throw "ESP-Hosted SDIO frequency must be a whole kHz between 400 kHz and 40 MHz"
+	Local active:String = Esp32BoardMapValue(companion, "active").ToLower()
+	If active <> "high" And active <> "low" Then Throw "ESP-Hosted companion enable polarity must be high or low"
+	Local config:String = "CONFIG_ESP_HOSTED_ENABLED=y~nCONFIG_ESP_WIFI_REMOTE_ENABLED=y~nCONFIG_ESP_WIFI_REMOTE_LIBRARY_HOSTED=y~n"
+	config :+ "CONFIG_ESP_HOSTED_CP_TARGET_" + target.ToUpper() + "=y~n"
+	config :+ "CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y~nCONFIG_ESP_HOSTED_SDIO_SLOT_" + slot + "=y~n"
+	config :+ "CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y~nCONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=" + (frequency / 1000) + "~n"
+	config :+ "CONFIG_ESP_HOSTED_SDIO_RESET_ACTIVE_" + active.ToUpper() + "=y~n"
+	Local keys:String[] = ["clock", "command", "data0", "data1", "data2", "data3", "reset"]
+	Local symbols:String[] = ["CLK", "CMD", "D0", "D1_4BIT_BUS", "D2_4BIT_BUS", "D3_4BIT_BUS", "RESET"]
+	For Local index:Int = 0 Until keys.length
+		Local pin:Int = profile.PinNumber(Esp32BoardMapValue(companion, keys[index]))
+		If pin < 0 Then Throw "ESP-Hosted SDIO requires a valid " + keys[index] + " pin"
+		If index = 6 Then
+			config :+ "CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE=" + pin + "~n"
+		Else
+			config :+ "CONFIG_ESP_HOSTED_PRIV_SDIO_PIN_" + symbols[index] + "_SLOT_" + slot + "=" + pin + "~n"
+		End If
+	Next
+	' Leave optional host CLI, peer-data and unrelated features out of Wi-Fi builds.
+	config :+ "CONFIG_ESP_HOSTED_CLI_ENABLED=n~nCONFIG_ESP_HOSTED_ENABLE_PEER_DATA_TRANSFER=n~n"
+	Return config
+End Function
+
+Function GenerateEsp32SdkconfigDefaults:String(profile:TEsp32BoardProfile, buildDir:String, mainTaskStackSize:String, bleEnabled:Int = False, ethernetEnabled:Int = False, hostedEnabled:Int = False)
 	Local source:String
 	If profile.sdkconfigDefaults.length Then source = LoadText(profile.directory + "/" + profile.sdkconfigDefaults)
 	' A BlitzMax call frame also carries precise-GC roots. ESP-IDF's 4 KiB
@@ -204,6 +283,7 @@ Function GenerateEsp32SdkconfigDefaults:String(profile:TEsp32BoardProfile, build
 	source = filtered
 	If source.length And Not source.EndsWith("~n") Then source :+ "~n"
 	source :+ "CONFIG_ESP_MAIN_TASK_STACK_SIZE=" + mainTaskStackSize + "~n"
+	If hostedEnabled Then source :+ Esp32HostedSdkconfig(profile)
 	If bleEnabled
 		If source.length And Not source.EndsWith("~n") Then source :+ "~n"
 		source :+ "CONFIG_BT_ENABLED=y~n"
@@ -215,6 +295,7 @@ Function GenerateEsp32SdkconfigDefaults:String(profile:TEsp32BoardProfile, build
 		source :+ "CONFIG_BT_BLUEDROID_ENABLED=n~n"
 		source :+ "CONFIG_BT_NIMBLE_ENABLED=y~n"
 		source :+ "CONFIG_BT_NIMBLE_NVS_PERSIST=y~n"
+		If hostedEnabled Then source :+ "CONFIG_BT_CONTROLLER_DISABLED=y~nCONFIG_BT_NIMBLE_TRANSPORT_UART=n~nCONFIG_ESP_HOSTED_ENABLE_BT_NIMBLE=y~nCONFIG_ESP_HOSTED_NIMBLE_HCI_VHCI=y~n"
 	End If
 	If ethernetEnabled
 		If source.length And Not source.EndsWith("~n") Then source :+ "~n"
@@ -341,14 +422,36 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 	CreateDir(buildDir, True)
 	Local compilerBuildRoot:String = buildDir + "/bcc"
 	CreateDir(compilerBuildRoot, True)
-	Local boardInclude:String = GenerateEsp32BoardHeader(profile, buildDir)
 
 	GeneratePicoInterface(bcc, sdk, "brl.blitz", blitzModuleRoot + "/blitz.bmx", blitzModuleRoot + "/blitz." + EmbeddedTargetMung() + ".i")
 
 	Local applicationUnits:TList
 	Local units:TList = DiscoverPicoModules(mainSource, applicationUnits)
 	Local moduleInitializers:String = JoinPicoModuleField(units, "initialize")
+	Local wifiEnabled:Int = moduleInitializers.Find("__bb_embedded_network_wifi_wifi") >= 0
 	Local bleEnabled:Int = moduleInitializers.Find("__bb_embedded_network_ble_ble") >= 0
+	Local companion:TMap = Esp32HostedResource(profile)
+	Local hostedManagement:Int = moduleInitializers.Find("__bb_esp32_network_hosted_hosted") >= 0
+	If hostedManagement And Not companion Then Throw "ESP32.Network.Hosted requires an ESP-Hosted wireless companion in the board profile"
+	Local hostedEnabled:Int = companion And (wifiEnabled Or bleEnabled Or hostedManagement)
+	If hostedEnabled
+		Local available:String = "," + Esp32BoardMapValue(companion, "features").ToLower().Replace(" ", "") + ","
+		If wifiEnabled And available.Find(",wifi,") < 0 Then Throw "The board's ESP-Hosted companion does not advertise Wi-Fi support"
+		If bleEnabled And available.Find(",ble,") < 0 Then Throw "The board's ESP-Hosted companion does not advertise Bluetooth LE support"
+	End If
+	If hostedEnabled
+		If moduleInitializers.Find("__bb_esp32_network_espnow_espnow") >= 0 Then Throw "ESP-NOW is not supported with the ESP-Hosted backend"
+		Local microsd:TMap = TMap(profile.resources.ValueForKey("resource.microsd"))
+		If microsd And moduleInitializers.Find("__bb_esp32_storage_sdcard_sdcard") >= 0 Then
+			Local sdController:Int = Esp32BoardUnsigned(profile, "resource.microsd", microsd, "controller")
+			Local alternate:TMap = TMap(profile.resources.ValueForKey("resource.microsd_hosted"))
+			If alternate Then sdController = Esp32BoardUnsigned(profile, "resource.microsd_hosted", alternate, "controller")
+			If sdController = Esp32BoardUnsigned(profile, "resource.wireless_companion", companion, "controller") Then
+				Throw "ESP-Hosted and MicroSD select the same SDMMC slot. Configure a separate resource.microsd_hosted slot."
+			End If
+		End If
+	End If
+	Local boardInclude:String = GenerateEsp32BoardHeader(profile, buildDir, hostedEnabled)
 	Local ethernetEnabled:Int = moduleInitializers.Find("__bb_embedded_network_ethernet_ethernet") >= 0
 	Local zigbeeEnabled:Int = moduleInitializers.Find("__bb_esp32_network_zigbee_zigbee") >= 0
 	Local nativeLinkOptions:TList
@@ -374,7 +477,7 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 	Local applicationBundle:TPicoBuildBundle = GeneratePicoBuildBundle(bcc, sdk, mainSource, compilerBuildRoot + "/application", "application.c", "", "", "", applicationIdentity, False, "", PicoRuntimeHeaderPath(mainSource))
 	AppendPicoBundleSources(applicationBundle, generatedApplicationSources, specializationOwners)
 	Local nativeCMake:String = GeneratePicoNativeCMake(nativeImports, nativeLinkOptions, buildDir)
-	Local sdkconfigDefaults:String = GenerateEsp32SdkconfigDefaults(profile, buildDir, mainTaskStackSize, bleEnabled, ethernetEnabled)
+	Local sdkconfigDefaults:String = GenerateEsp32SdkconfigDefaults(profile, buildDir, mainTaskStackSize, bleEnabled, ethernetEnabled, hostedEnabled)
 	Local zigbeeStackMode:String = processor.Option("esp32.zigbee.stack", "").Trim().ToLower()
 	If zigbeeEnabled And zigbeeStackMode.length And zigbeeStackMode <> "zczr" And zigbeeStackMode <> "zed" Then
 		Throw "esp32.zigbee.stack must be zczr or zed"
@@ -398,6 +501,7 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 		" -DBLITZMAX_ESP32_MODULE_INITIALIZERS=" + CQuote(moduleInitializers)
 	If opt_embedded_gc_multicore Then command :+ " -DBLITZMAX_ESP32_GC_MULTICORE=ON"
 	command :+ " -DBLITZMAX_ESP32_BOARD_INCLUDE=" + CQuote(boardInclude)
+	command :+ " -DBLITZMAX_ESP32_HOSTED_ENABLED=" + hostedEnabled
 	If sdkconfigDefaults.length Then command :+ " -DSDKCONFIG_DEFAULTS=" + CQuote(sdkconfigDefaults)
 	' Always pass both values so removing a pre.bmk override clears CMake's cache.
 	command :+ " -DBLITZMAX_ESP32_ZIGBEE_STACK_MODE=" + CQuote(zigbeeStackMode)
