@@ -153,7 +153,7 @@ Function Esp32ProfileDynamicFieldValid:Int(section:String, key:String)
 					Esp32ProfileUnsigned(lane) <= 15 Then Return True
 		End If
 		Return key = "type" Or key = "pin" Or key = "count" Or key = "order" Or ..
-			key = "interface" Or key = "controller" Or key = "clock" Or key = "command" Or ..
+			key = "interface" Or key = "controller" Or key = "clock" Or key = "command" Or key = "frequency" Or ..
 			key = "data0" Or key = "data1" Or key = "data2" Or key = "data3" Or ..
 			key = "bus" Or key = "voltage" Or key = "active" Or key = "address" Or ..
 			key = "mdc" Or key = "mdio" Or key = "reset" Or key = "interrupt" Or ..

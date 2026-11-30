@@ -168,8 +168,35 @@ Function GenerateEsp32BoardHeader:String(profile:TEsp32BoardProfile, buildDir:St
 		text :+ "#define BMX_ESP32_BOARD_SDMMC_CLOCK " + profile.PinNumber(Esp32BoardMapValue(microsd, "clock")) + "u~n"
 		text :+ "#define BMX_ESP32_BOARD_SDMMC_COMMAND " + profile.PinNumber(Esp32BoardMapValue(microsd, "command")) + "u~n"
 		text :+ "#define BMX_ESP32_BOARD_SDMMC_DATA0 " + profile.PinNumber(Esp32BoardMapValue(microsd, "data0")) + "u~n"
-		Local data3:String = Esp32BoardMapValue(microsd, "data3")
-		If data3.length Then text :+ "#define BMX_ESP32_BOARD_SDMMC_DATA3 " + profile.PinNumber(data3) + "u~n"
+		For Local lane:Int = 1 To 3
+			Local dataPin:String = Esp32BoardMapValue(microsd, "data" + lane)
+			If dataPin.length Then text :+ "#define BMX_ESP32_BOARD_SDMMC_DATA" + lane + " " + profile.PinNumber(dataPin) + "u~n"
+		Next
+		If Esp32BoardMapValue(microsd, "interface").ToLower() = "sdmmc_4bit" Then
+			For Local lane:Int = 1 To 3
+				If Not Esp32BoardMapValue(microsd, "data" + lane).length Then Throw "4-bit SDMMC requires data" + lane
+			Next
+			text :+ "#define BMX_ESP32_BOARD_SDMMC_WIDTH 4~n"
+		End If
+		Local frequency:String = Esp32BoardMapValue(microsd, "frequency")
+		If frequency.length Then
+			Local freq:Int = Esp32BoardUnsigned(profile, "resource.microsd", microsd, "frequency")
+			If freq < 400000 Or freq > 40000000 Or freq Mod 1000 Then Throw "SDMMC frequency must be a whole kHz between 400 kHz and 40 MHz"
+			text :+ "#define BMX_ESP32_BOARD_SDMMC_FREQ_KHZ " + (freq / 1000) + "u~n"
+		End If
+		Local power:TMap = TMap(profile.resources.ValueForKey("resource.microsd_power"))
+		If power
+			If Esp32BoardMapValue(power, "type").ToLower() = "on_chip_ldo" Then
+				text :+ "#define BMX_ESP32_BOARD_SDMMC_LDO " + Esp32BoardUnsigned(profile, "resource.microsd_power", power, "controller") + "u~n"
+			End If
+			Local powerPin:String = Esp32BoardMapValue(power, "pin")
+			If powerPin.length Then
+				Local active:String = Esp32BoardMapValue(power, "active").ToLower()
+				If active <> "low" And active <> "high" Then Throw "MicroSD power pin requires active=low or active=high"
+				text :+ "#define BMX_ESP32_BOARD_SDMMC_POWER_PIN " + profile.PinNumber(powerPin) + "u~n"
+				text :+ "#define BMX_ESP32_BOARD_SDMMC_POWER_LEVEL " + Int(active = "high") + "~n"
+			End If
+		End If
 	End If
 	Local ethernet:TMap = TMap(profile.resources.ValueForKey("resource.ethernet"))
 	If ethernet

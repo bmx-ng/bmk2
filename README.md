@@ -741,6 +741,12 @@ profiles live under `esp32.mod/boards`, one directory per board. Additional
 profile roots can be supplied through `esp32.board.dirs` in `custom.bmk` or
 `ESP32_BOARD_DIRS`, so a local or vendor profile does not require changing bmk.
 
+A MicroSD resource can select `sdmmc_4bit` with four data pins and an
+optional `frequency` in Hz. A `resource.microsd_power` may describe a
+switch GPIO and active level, and an on-chip LDO channel where needed.
+bmk exports these settings to the board header for the storage adapter.
+One-bit profiles remain compatible.
+
 An explicit recognised board is sufficient for normal embedded builds. For
 example, `bmk makeapp -board baguette_s3 app.bmx` infers both `-l esp32` and
 `-g xtensa`. If a name exists in both catalogues, `bmk` asks for `-l pico` or
