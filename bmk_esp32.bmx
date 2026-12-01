@@ -271,7 +271,18 @@ Function Esp32HostedSdkconfig:String(profile:TEsp32BoardProfile)
 	Return config
 End Function
 
-Function GenerateEsp32SdkconfigDefaults:String(profile:TEsp32BoardProfile, buildDir:String, mainTaskStackSize:String, bleEnabled:Int = False, ethernetEnabled:Int = False, hostedEnabled:Int = False)
+Function Esp32LpRamSize:String(idfTarget:String)
+	Local configured:String = processor.Option("esp32.lp.ram", "4k").Trim()
+	Local parsed:String = ParsePicoHeapSize(configured, 0, False)
+	If parsed = "auto" Then Throw "ESP32 LP RAM reservation cannot be 'auto'"
+	Local bytes:Long = Long(parsed)
+	Local maximum:Long = 16352
+	If idfTarget = "esp32p4" Then maximum = 31088
+	If bytes < 512 Or bytes > maximum Or (bytes & 15) Then Throw "ESP32 LP RAM reservation must be a multiple of 16 bytes between 512 and " + maximum
+	Return String(bytes)
+End Function
+
+Function GenerateEsp32SdkconfigDefaults:String(profile:TEsp32BoardProfile, buildDir:String, mainTaskStackSize:String, bleEnabled:Int = False, ethernetEnabled:Int = False, hostedEnabled:Int = False, lpRamBytes:String = "")
 	Local source:String
 	If profile.sdkconfigDefaults.length Then source = LoadText(profile.directory + "/" + profile.sdkconfigDefaults)
 	' A BlitzMax call frame also carries precise-GC roots. ESP-IDF's 4 KiB
@@ -284,6 +295,11 @@ Function GenerateEsp32SdkconfigDefaults:String(profile:TEsp32BoardProfile, build
 	If source.length And Not source.EndsWith("~n") Then source :+ "~n"
 	source :+ "CONFIG_ESP_MAIN_TASK_STACK_SIZE=" + mainTaskStackSize + "~n"
 	If hostedEnabled Then source :+ Esp32HostedSdkconfig(profile)
+	If lpRamBytes.length Then
+		source :+ "CONFIG_ULP_COPROC_ENABLED=y~n"
+		source :+ "CONFIG_ULP_COPROC_TYPE_LP_CORE=y~n"
+		source :+ "CONFIG_ULP_COPROC_RESERVE_MEM=" + lpRamBytes + "~n"
+	End If
 	If bleEnabled
 		If source.length And Not source.EndsWith("~n") Then source :+ "~n"
 		source :+ "CONFIG_BT_ENABLED=y~n"
@@ -351,6 +367,77 @@ Function Esp32ToolchainBin:String(idfToolsPath:String, targetArchitecture:String
 	Throw "Unable to locate the ESP-IDF " + targetArchitecture + " compiler under " + toolRoot
 End Function
 
+' The LP compiler always uses the release RV32 freestanding profile, regardless
+' of the main CPU's debug, threading and board options.
+Function Esp32LpSource:TSourceFile(path:String)
+	Local values:TValues = New TValues
+	For Local symbol:String = EachIn ["esp32ulp", "esp32lp", "esp32", "embedded", "riscv32", "ptr32", "bmxng", "bmxng2", "longint4", "ulongint4", "littleendian"]
+		values.Add(symbol, True)
+	Next
+	Local previous:TValues = compilerOptions
+	Try
+		Return ParseSourceFile(path, False, values)
+	Finally
+		compilerOptions = previous
+	End Try
+End Function
+
+Function Esp32LpNativeModule:Int(name:String)
+	Return name = "embedded.hardware.gpio" Or name = "embedded.hardware.i2c" Or name = "embedded.hardware.uart" Or name = "embedded.hardware.adc" Or name = "embedded.hardware.spi" Or name = "esp32.lp.sync" Or name = "esp32.lp"
+End Function
+
+Function CollectEsp32LpImports(path:String, imports:TList, visited:TMap)
+	Local canonical:String = RealPath(path)
+	If visited.Contains(canonical) Then Return
+	visited.Insert(canonical, canonical)
+	Local parsed:TSourceFile = Esp32LpSource(canonical)
+	If Not parsed Then Throw "Unable to read LP Core source: " + path
+	If parsed.framewk.length Or Not parsed.imports.IsEmpty() Then Throw "LP Core supports module imports and Include, not Framework or quoted Import: " + path
+	For Local name:String = EachIn parsed.modimports
+		imports.AddLast(name)
+	Next
+	For Local included:String = EachIn parsed.includes
+		CollectEsp32LpImports(ExtractDir(canonical) + "/" + included, imports, visited)
+	Next
+End Function
+
+Function BuildEsp32LpModule(name:String, bccOptions:String, buildDir:String, states:TMap, sources:TList, idfTarget:String)
+	name = name.ToLower()
+	If Esp32LpNativeModule(name) Then
+		If name = "embedded.hardware.adc" And idfTarget <> "esp32p4" Then Throw "LP ADC is currently supported only on ESP32-P4: " + idfTarget
+		If name = "embedded.hardware.spi" And idfTarget <> "esp32p4" Then Throw "LP SPI is currently supported only on ESP32-P4: " + idfTarget
+		states.Insert(name, "complete")
+		Return
+	End If
+	If states.Contains(name) Then
+		If String(states.ValueForKey(name)) = "visiting" Then Throw "Circular LP Core module dependency: " + name
+		Return
+	End If
+	states.Insert(name, "visiting")
+	Local directory:String = InstalledModulePath(name)
+	Local ident:String = ModuleIdent(name)
+	Local source:String = directory + "/" + ident + ".bmx"
+	Local parsed:TSourceFile = Esp32LpSource(source)
+	If Not parsed Or parsed.modid <> name Then Throw "LP Core module source is missing or has the wrong Module declaration: " + name
+	Local compatible:Int
+	For Local info:String = EachIn parsed.info
+		If info.ToLower().Replace(" ", "") = "lpcompatible:1" Then compatible = True
+	Next
+	If Not compatible Or name.StartsWith("brl.") Then Throw "LP Core module must declare ModuleInfo ~qLPCompatible: 1~q: " + name
+	Local dependencies:TList = New TList
+	CollectEsp32LpImports(source, dependencies, New TMap)
+	For Local dependency:String = EachIn dependencies
+		BuildEsp32LpModule(dependency, bccOptions, buildDir, states, sources, idfTarget)
+	Next
+	Local generated:String = buildDir + "/lp_module_" + name.Replace(".", "_") + ".c"
+	Local interfacePath:String = directory + "/" + ident + ".release.esp32ulp.riscv32.i"
+	' Validate the implementation with the scalar backend before publishing its interface.
+	RunPicoCommand(bccOptions + " --emit-c --module " + name + " -o " + CQuote(generated) + " " + CQuote(source), "Compiling LP Core module " + name)
+	RunPicoCommand(bccOptions + " --emit-interface --module " + name + " -o " + CQuote(interfacePath) + " " + CQuote(source), "Preparing LP Core module interface " + name)
+	sources.AddLast(generated)
+	states.Insert(name, "complete")
+End Function
+
 Function Esp32SerialPort:String()
 	Local configured:String = processor.Option("esp32.port", "").Trim()
 	If Not configured.length Then configured = getenv_("ESPPORT").Trim()
@@ -365,6 +452,7 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 	Local idfTarget:String = profile.idfTarget
 	Local targetArchitecture:String = Esp32TargetArchitecture(idfTarget)
 	If processor.CPU() <> targetArchitecture Then Throw "ESP-IDF target '" + idfTarget + "' requires the " + targetArchitecture + " architecture"
+	If opt_esp32_ulp_source_set And idfTarget <> "esp32c6" And idfTarget <> "esp32c5" And idfTarget <> "esp32p4" Then Throw "The ESP32 LP Core prototype currently supports ESP32-C5, ESP32-C6 and ESP32-P4"
 
 	Local arenaRegionOption:String = opt_pico_heap_region
 	If Not opt_pico_heap_region_set Then arenaRegionOption = processor.Option("esp32.heap.region", "sram")
@@ -394,7 +482,9 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 	Local sdk:String = BlitzMaxPath()
 	Local esp32ModuleRoot:String = sdk + "/mod/esp32.mod"
 	Local blitzModuleRoot:String = sdk + "/mod/brl.mod/blitz.mod"
-	Local bcc:String = EmbeddedBccExecutablePath(sdk, PicoHostPlatform())
+	Local bcc:String = processor.Option("esp32.bcc", "").Trim()
+	If Not bcc.length Then bcc = getenv_("ESP32_BCC").Trim()
+	If Not bcc.length Then bcc = EmbeddedBccExecutablePath(sdk, PicoHostPlatform())
 	Local cmakeTemplate:String = esp32ModuleRoot + "/cmake/application"
 	If FileType(esp32ModuleRoot) <> FILETYPE_DIR Then Throw "ESP32 modules were not found at " + esp32ModuleRoot
 	If FileType(bcc) <> FILETYPE_FILE Then Throw "bcc2 was not found at " + bcc
@@ -418,10 +508,54 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 	Local outputName:String = StripDir(outputBase)
 	Local buildVariant:String = PicoBuildModeName()
 	Local buildDir:String = ExtractDir(mainSource) + "/.bmx/" + StripDir(StripExt(mainSource)) + "." + buildVariant + ".esp32." + targetArchitecture + "." + boardProfile
+	If opt_esp32_ulp_source_set Then buildDir :+ ".ulp"
 	If opt_embedded_gc_multicore Then buildDir :+ ".gcmc"
 	CreateDir(buildDir, True)
 	Local compilerBuildRoot:String = buildDir + "/bcc"
 	CreateDir(compilerBuildRoot, True)
+	Local lpGeneratedC:String
+	Local lpModuleSources:String
+	Local lpAdcEnabled:Int
+	Local lpSpiEnabled:Int
+	Local lpSyncEnabled:Int
+	If opt_esp32_ulp_source_set Then
+		For Local lpModule:String = EachIn ["gpio", "i2c", "uart", "adc", "spi", "lp", "sync"]
+			Local lpModuleRoot:String = sdk + "/mod/embedded.mod/hardware.mod/" + lpModule + ".mod"
+			Local lpModuleName:String = "embedded.hardware." + lpModule
+			If lpModule = "lp" Then
+				lpModuleRoot = sdk + "/mod/esp32.mod/lp.mod"
+				lpModuleName = "esp32.lp"
+			End If
+			If lpModule = "sync" Then
+				lpModuleRoot = sdk + "/mod/esp32.mod/lp.mod/sync.mod"
+				lpModuleName = "esp32.lp.sync"
+			End If
+			Local lpModuleSource:String = lpModuleRoot + "/" + lpModule + ".bmx"
+			If FileType(lpModuleSource) <> FILETYPE_FILE Then Throw "Unable to find " + lpModuleName + " for the LP Core: " + lpModuleSource
+			Local lpModuleInterface:String = lpModuleRoot + "/" + lpModule + ".release.esp32ulp.riscv32.i"
+			Local lpModuleCommand:String = CQuote(bcc) + " --emit-interface --release --no-runtime --platform esp32ulp --arch riscv32 --single-threaded --module " + lpModuleName + " --sdk " + CQuote(sdk) + " -o " + CQuote(lpModuleInterface) + " " + CQuote(lpModuleSource)
+			RunPicoCommand(lpModuleCommand, "Preparing LP Core " + lpModule.ToUpper() + " interface")
+		Next
+		Local lpOptions:String = CQuote(bcc) + " --release --no-runtime --platform esp32ulp --arch riscv32 --single-threaded --sdk " + CQuote(sdk)
+		Local imports:TList = New TList
+		Local sources:TList = New TList
+		CollectEsp32LpImports(opt_esp32_ulp_source, imports, New TMap)
+		Local states:TMap = New TMap
+		For Local name:String = EachIn imports
+			BuildEsp32LpModule(name, lpOptions, buildDir, states, sources, idfTarget)
+		Next
+		lpAdcEnabled = states.Contains("embedded.hardware.adc")
+		lpSpiEnabled = states.Contains("embedded.hardware.spi")
+		lpSyncEnabled = states.Contains("esp32.lp.sync")
+		For Local source:String = EachIn sources
+			If lpModuleSources.length Then lpModuleSources :+ ";"
+			lpModuleSources :+ source
+		Next
+		lpGeneratedC = buildDir + "/lp_program.c"
+		Local lpCommand:String = lpOptions + " --emit-c -o " + CQuote(lpGeneratedC) + " " + CQuote(opt_esp32_ulp_source)
+		RunPicoCommand(lpCommand, "Compiling ESP32 LP Core program")
+
+	End If
 
 	GeneratePicoInterface(bcc, sdk, "brl.blitz", blitzModuleRoot + "/blitz.bmx", blitzModuleRoot + "/blitz." + EmbeddedTargetMung() + ".i")
 
@@ -476,8 +610,11 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 	Next
 	Local applicationBundle:TPicoBuildBundle = GeneratePicoBuildBundle(bcc, sdk, mainSource, compilerBuildRoot + "/application", "application.c", "", "", "", applicationIdentity, False, "", PicoRuntimeHeaderPath(mainSource))
 	AppendPicoBundleSources(applicationBundle, generatedApplicationSources, specializationOwners)
+	CheckEsp32LpSharedLayouts(lpGeneratedC, generatedApplicationSources)
 	Local nativeCMake:String = GeneratePicoNativeCMake(nativeImports, nativeLinkOptions, buildDir)
-	Local sdkconfigDefaults:String = GenerateEsp32SdkconfigDefaults(profile, buildDir, mainTaskStackSize, bleEnabled, ethernetEnabled, hostedEnabled)
+	Local lpRamBytes:String
+	If lpGeneratedC.length Then lpRamBytes = Esp32LpRamSize(idfTarget)
+	Local sdkconfigDefaults:String = GenerateEsp32SdkconfigDefaults(profile, buildDir, mainTaskStackSize, bleEnabled, ethernetEnabled, hostedEnabled, lpRamBytes)
 	Local zigbeeStackMode:String = processor.Option("esp32.zigbee.stack", "").Trim().ToLower()
 	If zigbeeEnabled And zigbeeStackMode.length And zigbeeStackMode <> "zczr" And zigbeeStackMode <> "zed" Then
 		Throw "esp32.zigbee.stack must be zczr or zed"
@@ -499,6 +636,11 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 		" -DBLITZMAX_ESP32_GENERATED_SOURCES=" + CQuote(JoinPicoPaths(generatedModuleSources)) + ..
 		" -DBLITZMAX_ESP32_NATIVE_CMAKE=" + CQuote(nativeCMake) + ..
 		" -DBLITZMAX_ESP32_MODULE_INITIALIZERS=" + CQuote(moduleInitializers)
+	command :+ " -DBLITZMAX_ESP32_LP_C=" + CQuote(lpGeneratedC)
+	command :+ " -DBLITZMAX_ESP32_LP_MODULES=" + CQuote(lpModuleSources)
+	command :+ " -DBLITZMAX_ESP32_LP_ADC=" + lpAdcEnabled
+	command :+ " -DBLITZMAX_ESP32_LP_SPI=" + lpSpiEnabled
+	command :+ " -DBLITZMAX_ESP32_LP_SYNC=" + lpSyncEnabled
 	If opt_embedded_gc_multicore Then command :+ " -DBLITZMAX_ESP32_GC_MULTICORE=ON"
 	command :+ " -DBLITZMAX_ESP32_BOARD_INCLUDE=" + CQuote(boardInclude)
 	command :+ " -DBLITZMAX_ESP32_HOSTED_ENABLED=" + hostedEnabled
@@ -508,6 +650,15 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 	command :+ " -DBLITZMAX_ESP32_ZIGBEE_PARTITIONS=" + CQuote(zigbeePartitions)
 	command :+ " build"
 	RunPicoCommand(command, "Building ESP-IDF application")
+
+	If lpGeneratedC.length Then
+		Local lpElf:String = buildDir + "/esp-idf/main/lp_core_main/lp_core_main.elf"
+		If FileType(lpElf) <> FILETYPE_FILE Then Throw "ESP-IDF did not produce the LP Core ELF: " + lpElf
+		Print "ESP32 LP Core ELF: " + lpElf
+		Print "ESP32 LP RAM reservation: " + lpRamBytes + " bytes"
+		RunPicoCommand(CQuote(toolchainBin + "/riscv32-esp-elf-size") + " -A " + CQuote(lpElf), "Reporting ESP32 LP Core memory use")
+		CheckEsp32LpMemory(toolchainBin, lpElf)
+	End If
 
 	Local builtBase:String = buildDir + "/" + outputName
 	For Local extension:String = EachIn ["elf", "bin", "map"]
@@ -521,6 +672,7 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 	Print "ESP32 managed heap: " + arenaSize + " bytes (" + arenaRegion.ToUpper() + ")"
 	Print "ESP32 main task stack: " + mainTaskStackSize + " bytes"
 	Print "ESP32 ELF: " + outputBase + ".elf"
+
 	If FileType(outputBase + ".bin") = FILETYPE_FILE Then Print "ESP32 application image: " + outputBase + ".bin"
 	If opt_execute Then
 		Local serialPort:String = Esp32SerialPort()
@@ -557,4 +709,56 @@ Function MakeEsp32Application(mainSource:String, outputPath:String, compileOnly:
 			Print "ESP32 upload complete; firmware was started."
 		End If
 	End If
+End Function
+
+Function CheckEsp32LpMemory(toolchainBin:String, elf:String)
+	Local report:String = elf + ".symbols"
+	RunPicoCommand(CQuote(toolchainBin + "/riscv32-esp-elf-nm") + " -P --defined-only " + CQuote(elf) + " > " + CQuote(report), "Reading ESP32 LP Core memory boundaries")
+	Local base:Long = -1, staticEnd:Long = -1, stackTop:Long = -1
+	For Local line:String = EachIn LoadText(report).Split("~n")
+		Local fields:String[] = line.Trim().Split(" ")
+		If fields.length < 3 Then Continue
+		Select fields[0]
+			Case "__mtvec_base"; base = Long("$" + fields[2])
+			Case "_bss_end"; staticEnd = Long("$" + fields[2])
+			Case "__stack_top"; stackTop = Long("$" + fields[2])
+		End Select
+	Next
+	DeleteFile(report)
+	If base < 0 Or staticEnd < base Or stackTop <= base Then Throw "Unable to determine ESP32 LP Core memory boundaries from " + elf
+	Local headroom:Long = stackTop - staticEnd
+	Print "ESP32 LP Core static footprint: " + (staticEnd - base) + " bytes (including alignment)"
+	Print "ESP32 LP Core stack headroom: " + headroom + " bytes"
+	If headroom <= 0 Then Throw "ESP32 LP Core image leaves no room for the stack"
+End Function
+
+' Match application-level declarations against the selected LP source before
+' linking, including declarations that the C optimizer might otherwise remove.
+Function Esp32LpSharedLayouts:TMap(sources:String[])
+	Local layouts:TMap = New TMap
+	Const marker:String = "/* BMX_LP_SHARED "
+	For Local source:String = EachIn sources
+		If Not source.length Or Not source.ToLower().EndsWith(".c") Then Continue
+		For Local line:String = EachIn LoadText(source).Split("~n")
+			If Not line.StartsWith(marker) Then Continue
+			Local fields:String[] = line[marker.length..].Trim().Split(" ")
+			If fields.length <> 3 Or fields[2] <> "*/" Then Throw "Invalid LP shared declaration record in " + source
+			If layouts.Contains(fields[0]) Then Throw "Duplicate LP shared variable '" + fields[0] + "'"
+			layouts.Insert(fields[0], fields[1])
+		Next
+	Next
+	Return layouts
+End Function
+
+Function CheckEsp32LpSharedLayouts(lpSource:String, hpSources:String[])
+	Local hpLayouts:TMap = Esp32LpSharedLayouts(hpSources)
+	If hpLayouts.IsEmpty() Then Return
+	If Not lpSource.length Then Throw "LP shared variables require -ulp-source"
+	Local lpLayouts:TMap = Esp32LpSharedLayouts([lpSource])
+	For Local name:String = EachIn hpLayouts.Keys()
+		If Not lpLayouts.Contains(name) Then Throw "LP shared variable '" + name + "' is missing from the LP source"
+		If String(hpLayouts.ValueForKey(name)) <> String(lpLayouts.ValueForKey(name)) Then
+			Throw "LP shared variable '" + name + "' has a different layout on the main CPU and LP Core"
+		End If
+	Next
 End Function

@@ -681,7 +681,7 @@ Function ValidSourceExt( ext:Int )
 	Return False
 End Function
 
-Function ParseSourceFile:TSourceFile( path$, moduleOwned:Int = False )
+Function ParseSourceFile:TSourceFile( path$, moduleOwned:Int = False, conditionalValues:TValues = Null )
 
 	Local info:SFileStat
 	If Not FileStat(path, info) Or info.fileType <> FILETYPE_FILE Then Return
@@ -709,6 +709,7 @@ Function ParseSourceFile:TSourceFile( path$, moduleOwned:Int = False )
 	Local savedDefinitions:Object = globals.GetRawVar("user_defs")
 	If file.moduleConfig And file.moduleConfig.definitions Then globals.AddC("user_defs", file.moduleConfig.definitions)
 	SetCompilerValues()
+	If conditionalValues Then compilerOptions = conditionalValues
 	globals.SetVar("user_defs", savedDefinitions)
 	
 	Local lineCount:Int
