@@ -36,6 +36,8 @@ Global opt_appstub$="brl.appstub" ' BaH 28/9/2007
 Global opt_universal=False
 Global opt_target_platform:String
 Global opt_target_platform_set=False
+Global opt_esp32_ulp_source:String
+Global opt_esp32_ulp_source_set:Int
 Global opt_target_board:String = "pico2"
 Global opt_target_board_set:Int
 Global opt_pico_heap:String = "auto"
@@ -280,6 +282,11 @@ Function ParseConfigArgs$[]( args$[], legacyMax:Int = False )
 			If n=args.length MissingArg(argv)
 			opt_target_board=args[n]
 			opt_target_board_set = True
+		Case "ulp-source"
+			n:+1
+			If n=args.length MissingArg(argv)
+			opt_esp32_ulp_source=args[n]
+			opt_esp32_ulp_source_set = True
 		Case "gdb"
 			opt_gdbdebug = True
 			opt_gdbdebug_set = True
@@ -518,6 +525,10 @@ Function Usage:String(fullUsage:Int = False)
 		s:+ "~t-board <board>~n"
 		s:+ "~t~tSelects an embedded board. A recognized profile infers the target platform and architecture.~n"
 		s:+ "~t~tWithout -board, the default is pico2 for Pico, esp32 for ESP32, d1_mini_esp12f for ESP8266, and promicro_nrf52840 for nRF52.~n"
+		s:+ "~n~n"
+		s:+ "~t-ulp-source <program.bmx>~n"
+		s:+ "~t~tBuilds a separate ESP32-C5, ESP32-C6 or ESP32-P4 LP Core program and embeds it in the ESP32 application image.~n"
+		s:+ "~t~tUse with makeapp -l esp32 -board <ESP32-C5, ESP32-C6 or ESP32-P4 profile>; the positional source is the main CPU program.~n"
 		s:+ "~n~n"
 		s:+ "~t-heap <auto|size>~n"
 		s:+ "~t~tSelects the embedded managed heap. Sizes accept byte, k/KiB, and m/MiB suffixes;~n"

@@ -49,6 +49,18 @@ LoadOptions
 ' were omitted. Resolve it after loading configuration so custom profile and
 ' Pico SDK locations participate without evaluating additive options twice.
 ResolveExplicitBoardTarget()
+If opt_esp32_ulp_source_set And cmd.ToLower() <> "makeapp" Then
+	CmdError "-ulp-source is supported only by makeapp."
+End If
+If opt_esp32_ulp_source_set And processor.Platform() <> "esp32" Then
+	CmdError "-ulp-source is supported only with -l esp32."
+End If
+If opt_esp32_ulp_source_set And Not opt_esp32_ulp_source.length Then
+	CmdError "-ulp-source requires a non-empty .bmx file path."
+End If
+If opt_esp32_ulp_source_set And Not opt_target_board_set Then
+	CmdError "-ulp-source requires -board <ESP32-C5, ESP32-C6 or ESP32-P4 board profile>."
+End If
 If opt_embedded_gc_multicore And cmd.ToLower() = "makeapp" And processor.Platform() <> "pico" And processor.Platform() <> "esp32" Then
 	CmdError "-gc-multicore is supported only for Pico and ESP32 applications."
 End If
@@ -457,6 +469,12 @@ Function MakeApplication( args$[],makelib:Int,compileOnly:Int = False )
 		Return
 	End If
 	If processor.Platform() = "esp32" Then
+		If opt_esp32_ulp_source_set Then
+			Local lpSource:String = RealPath(opt_esp32_ulp_source)
+			If FileType(lpSource) <> FILETYPE_FILE Or ExtractExt(lpSource).ToLower() <> "bmx" Then CmdError "LP source must be an existing .bmx file: " + opt_esp32_ulp_source
+			If lpSource = Main Then CmdError "The LP source must be separate from the main application source."
+			opt_esp32_ulp_source = lpSource
+		End If
 		If opt_source_root.length Then CmdError TBmkMessages.OptionSourceRootUnsupportedTarget(processor.Platform()).Render()
 		LoadBMK(ExtractDir(Main) + "/pre.bmk")
 		LoadBMK(ExtractDir(Main) + "/" + StripDir(opt_outfile) + ".pre.bmk")

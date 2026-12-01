@@ -455,7 +455,7 @@ Function ParsePicoFloatABI:String(value:String)
 	Return normalized
 End Function
 
-Function ParsePicoHeapSize:String(value:String)
+Function ParsePicoHeapSize:String(value:String, minimum:Long = 1024, align:Int = True)
 	Local normalized:String = value.Trim().ToLower()
 	If Not normalized.length Or normalized = "auto" Then Return "auto"
 
@@ -487,8 +487,8 @@ Function ParsePicoHeapSize:String(value:String)
 		If normalized[index] < Asc("0") Or normalized[index] > Asc("9") Then Throw TBmkMessages.PicoHeapInvalid(value).Render()
 	Next
 	Local bytes:Long = Long(normalized) * multiplier
-	If bytes < 1024 Then Throw TBmkMessages.PicoHeapMinimum().Render()
-	bytes = (bytes + 7) & ~7:Long
+	If bytes < minimum Then Throw TBmkMessages.PicoHeapMinimum().Render()
+	If align Then bytes = (bytes + 7) & ~7:Long
 	Return String(bytes)
 End Function
 
