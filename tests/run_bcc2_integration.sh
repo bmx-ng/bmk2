@@ -146,16 +146,38 @@ grep -q 'Application source is outside the configured source root' "$source_root
 # A forced build must recover from valid manifests in separate application
 # output roots that publish different C for the same cache key. This models a
 # compiler upgrade interrupted after only part of a large application graph was
-# regenerated. A normal build remains strict, while -a treats only manifests it
-# is about to republish as provisional and preserves unrelated cache contents.
+# regenerated. A normal build remains strict with the same compiler, while
+# -a or a changed compiler can replace provisional manifests.
 forced_root="$output_root/forced-conflict"
 mkdir -p "$forced_root/forced_conflict"
+forced_bmk="$bmk_path"
+if test "$bcc_name" = bcc
+then
+	replacement_sdk="$output_root/compiler-replacement-sdk"
+	mkdir -p "$replacement_sdk/bin"
+	cp "$bmk_path" "$replacement_sdk/bin/bmk"
+	ln -s "$sdk_root/mod" "$replacement_sdk/mod"
+	for config_path in "$bmk_dir"/*.bmk
+	do
+		ln -s "$config_path" "$replacement_sdk/bin/$(basename -- "$config_path")"
+	done
+	BMK_TEST_REAL_BCC="$bmk_dir/bcc"
+	export BMK_TEST_REAL_BCC
+	write_compiler_wrapper()
+	{
+		printf '#!/bin/sh\n# compiler fixture %s\nexec "$BMK_TEST_REAL_BCC" "$@"\n' "$1" > "$2"
+		chmod +x "$2"
+	}
+	replacement_compiler="$replacement_sdk/bin/bcc"
+	write_compiler_wrapper A "$replacement_compiler"
+	forced_bmk="$replacement_sdk/bin/bmk"
+fi
 cp "$fixture_dir/forced_conflict_app.bmx" "$forced_root/app.bmx"
 cp "$fixture_dir/forced_conflict/shared.bmx" "$forced_root/forced_conflict/shared.bmx"
 cp -R "$fixture_dir/forced_conflict/left" "$forced_root/forced_conflict/left"
 cp -R "$fixture_dir/forced_conflict/right" "$forced_root/forced_conflict/right"
 forced_app="$forced_root/application"
-"$bmk_path" makeapp -single -r -o "$forced_app" "$forced_root/app.bmx"
+"$forced_bmk" makeapp -single -r -o "$forced_app" "$forced_root/app.bmx"
 test "$("$forced_app" | tr -d '\r\n')" = "forced-specialization-conflict-ok"
 
 forced_left_manifest=$(find "$forced_root/forced_conflict/left/.bmx" -name '*.bmxbuild' -type f)
@@ -170,13 +192,17 @@ forced_target_digest=$(awk -v key="$forced_target_cache" '$1=="file" && $2=="gen
 forced_other_digest=$(awk -v key="$forced_other_cache" '$1=="file" && $2=="generic-specialization-c" && $4==key { print $3; exit }' "$forced_left_manifest")
 test -n "$forced_target_digest"
 test -n "$forced_other_digest"
-cp "$forced_root/forced_conflict/left/.bmx/.generics/units/$forced_other_cache.c" "$forced_root/forced_conflict/left/.bmx/.generics/units/$forced_target_cache.c"
-sed "s/file generic-specialization-c $forced_target_digest $forced_target_cache /file generic-specialization-c $forced_other_digest $forced_target_cache /" "$forced_left_manifest" > "$forced_left_manifest.tmp"
-mv "$forced_left_manifest.tmp" "$forced_left_manifest"
+inject_specialization_conflict()
+{
+	cp "$forced_root/forced_conflict/left/.bmx/.generics/units/$forced_other_cache.c" "$forced_root/forced_conflict/left/.bmx/.generics/units/$forced_target_cache.c"
+	sed "s/file generic-specialization-c $forced_target_digest $forced_target_cache /file generic-specialization-c $forced_other_digest $forced_target_cache /" "$forced_left_manifest" > "$forced_left_manifest.tmp"
+	mv "$forced_left_manifest.tmp" "$forced_left_manifest"
+}
+inject_specialization_conflict
 touch "$forced_root/forced_conflict/left/.bmx/preserve-forced"
 
 forced_conflict_output="$forced_root/conflict.log"
-if "$bmk_path" makeapp -single -r -o "$forced_app" "$forced_root/app.bmx" >"$forced_conflict_output" 2>&1
+if "$forced_bmk" makeapp -single -r -o "$forced_app" "$forced_root/app.bmx" >"$forced_conflict_output" 2>&1
 then
 	echo "ordinary build unexpectedly accepted conflicting generated implementations" >&2
 	exit 1
@@ -185,10 +211,31 @@ grep -q 'BMKGEN038 conflicting generated implementations' "$forced_conflict_outp
 grep -q "$forced_left_manifest" "$forced_conflict_output"
 grep -q "$forced_right_manifest" "$forced_conflict_output"
 
-forced_repair_output=$("$bmk_path" makeapp -a -single -r -o "$forced_app" "$forced_root/app.bmx")
+forced_repair_output=$("$forced_bmk" makeapp -a -single -r -o "$forced_app" "$forced_root/app.bmx")
 printf '%s\n' "$forced_repair_output"
 test -e "$forced_root/forced_conflict/left/.bmx/preserve-forced"
 test "$("$forced_app" | tr -d '\r\n')" = "forced-specialization-conflict-ok"
+
+if test "$bcc_name" = bcc
+then
+	inject_specialization_conflict
+	previous_version=$("$replacement_compiler" --version)
+	write_compiler_wrapper B "$replacement_compiler.new"
+	touch -r "$replacement_compiler" "$replacement_compiler.new"
+	test "$(wc -c < "$replacement_compiler")" -eq "$(wc -c < "$replacement_compiler.new")"
+	mv "$replacement_compiler.new" "$replacement_compiler"
+	test "$("$replacement_compiler" --version)" = "$previous_version"
+
+	replacement_output=$("$forced_bmk" makeapp -single -r -o "$forced_app" "$forced_root/app.bmx")
+	test "$(printf '%s\n' "$replacement_output" | grep -c 'Processing:use.bmx')" -eq 2
+	test "$("$forced_app" | tr -d '\r\n')" = "forced-specialization-conflict-ok"
+	stable_output=$("$forced_bmk" makeapp -single -r -o "$forced_app" "$forced_root/app.bmx")
+	if printf '%s' "$stable_output" | grep -Eq 'Processing:|Compiling:|Linking:'
+	then
+		echo "compiler replacement did not converge to a no-op build" >&2
+		exit 1
+	fi
+fi
 
 missing_sdk="$output_root/missing-bcc-sdk"
 mkdir -p "$missing_sdk/bin"
