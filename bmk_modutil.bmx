@@ -161,6 +161,7 @@ Type TSourceFile
 	Field bcc2Manifest:TBcc2BuildManifest
 	Field bcc2ManifestChecked:Int
 	Field bcc2FreshnessChecked:Int
+	Field bcc2CompilerChanged:Int
 	Field bcc2OwnedSource:Int
 	Field bcc2ApplicationSource:Int
 	Field bcc2TransitiveContractChanged:Int
@@ -534,6 +535,7 @@ Type TSourceFile
 		source.bcc2BuildRoot = bcc2BuildRoot
 		source.bcc2ManifestPath = bcc2ManifestPath
 		source.bcc2Manifest = bcc2Manifest
+		source.bcc2CompilerChanged = bcc2CompilerChanged
 		source.bcc2OwnedSource = bcc2OwnedSource
 		source.bcc2ApplicationSource = bcc2ApplicationSource
 		source.bcc2TransitiveContractChanged = bcc2TransitiveContractChanged

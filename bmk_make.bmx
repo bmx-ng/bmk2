@@ -477,6 +477,7 @@ Type TBuildManager Extends TCallback
 
 	Field sources:TMap = New TMap
 	Field bcc2Engines:TBcc2EngineClient[] = New TBcc2EngineClient[0]
+	Field bcc2CompilerDigest:String
 	Field parallelBcc2Generated:TMap = New TMap
 	' Several source manifests in the same directory can resolve an identical
 	' specialization to the same cache object. Their inherited include-path
@@ -487,10 +488,9 @@ Type TBuildManager Extends TCallback
 	Field ensuredBcc2SpecializationDirectories:TMap = New TMap
 	Field cachedBcc2SpecializationOwners:TMap
 	Field cachedBcc2SpecializationIdentitiesByObject:TMap
-	' A forced build must be able to replace a partially published application
-	' graph. Old manifests scheduled for regeneration are provisional until the
-	' compiler successfully republishes them; the final application link still
-	' performs a strict ownership pass over every manifest.
+	' Manifests scheduled for replacement after a force request or compiler
+	' change are provisional until publication. The final ownership pass
+	' still checks every manifest.
 	Field pendingForcedBcc2Manifests:TMap = New TMap
 	' Advances only when an existing compatibility interface is replaced. It lets
 	' consumers lazily refresh copied dependency metadata without a whole-graph scan.
@@ -1084,6 +1084,7 @@ Type TBuildManager Extends TCallback
 		count = Max(1, count)
 		Local executable:String = BccExecutablePath()
 		If FileType(executable) <> FILETYPE_FILE Then Throw TBmkMessages.CompilerExecutableNotFound(executable).Render()
+		If Not bcc2CompilerDigest.length Then bcc2CompilerDigest = TBcc2BuildManifestCodec.FileDigest(executable)
 		While bcc2Engines.length < count
 			Local client:TBcc2EngineClient = New TBcc2EngineClient
 			client.Start(executable)
@@ -1223,14 +1224,14 @@ Type TBuildManager Extends TCallback
 		ValidatePendingBcc2Manifests()
 		parallelBcc2Generated.Clear()
 		pendingForcedBcc2Manifests.Clear()
-		If opt_all Then
-			For Local forcedSource:TSourceFile = EachIn sources.Values()
-				If Not forcedSource Or forcedSource.stage <> STAGE_GENERATE Or Not forcedSource.bcc2Manifest Then Continue
-				If Not Bcc2GenerationRequired(forcedSource) Then Continue
-				Local forcedManifestPath:String = forcedSource.bcc2ManifestPath.Replace("\", "/").ToLower()
-				pendingForcedBcc2Manifests.Insert(forcedManifestPath, forcedSource)
-			Next
-		End If
+		For Local pendingSource:TSourceFile = EachIn sources.Values()
+			If Not pendingSource Or pendingSource.stage <> STAGE_GENERATE Or Not pendingSource.bcc2Manifest Then Continue
+			If Not opt_all And Not pendingSource.bcc2CompilerChanged Then Continue
+			If Not Bcc2GenerationRequired(pendingSource) Then Continue
+			Local manifestPath:String = pendingSource.bcc2ManifestPath.Replace("\", "/").ToLower()
+			pendingForcedBcc2Manifests.Insert(manifestPath, pendingSource)
+		Next
+		Local validateReplacedManifests:Int = opt_all Or Not pendingForcedBcc2Manifests.IsEmpty()
 		bcc2CompilationMillis = 0
 		bcc2CompilationRequests = 0
 		bcc2ParallelCompilationBatches = 0
@@ -1630,11 +1631,11 @@ Type TBuildManager Extends TCallback
 		PublishModuleConfigStamps()
 
 		' The intermediate ownership view deliberately omits old manifests that a
-		' forced build has promised to replace. Re-read the complete graph after
+		' forced build or compiler change has scheduled. Re-read the complete graph after
 		' generation even for makemods and compile-only builds, so a conflict
 		' produced by this build can never escape merely because there is no final
 		' application link stage.
-		If opt_all Then
+		If validateReplacedManifests Then
 			InvalidateBcc2SpecializationOwners()
 			CollectBcc2SpecializationOwners(Null, True)
 		End If
@@ -2452,11 +2453,6 @@ Type TBuildManager Extends TCallback
 			End Try
 			manifestValidationCount :+ 1
 			manifestValidationMillis :+ MilliSecs() - validationStartMillis
-			Local compilerPath:String = BlitzMaxPath() + "/bin/bcc"
-?win32
-			compilerPath :+ ".exe"
-?
-			If FileTime(compilerPath) > source.gen_time Then source.SetRequiresBuild(True)
 		Else
 			source.SetRequiresBuild(True)
 		End If
@@ -2469,7 +2465,11 @@ Type TBuildManager Extends TCallback
 			source.bcc2FreshnessChecked = True
 			If source.bcc2Manifest Then
 				Local expectedStamp:String = Bcc2GenerationStamp(source)
-				If FileType(source.bcc2ManifestPath + ".stamp") <> FILETYPE_FILE Or Not Bcc2GenerationStampMatches(source, LoadText(source.bcc2ManifestPath + ".stamp"), expectedStamp) Then
+				Local storedStamp:String
+				Local stampPath:String = source.bcc2ManifestPath + ".stamp"
+				If FileType(stampPath) = FILETYPE_FILE Then storedStamp = LoadText(stampPath)
+				If Not Bcc2GenerationStampMatches(source, storedStamp, expectedStamp) Then
+					source.bcc2CompilerChanged = Bcc2SavedCompilerDigest(storedStamp) <> bcc2CompilerDigest
 					source.SetRequiresBuild(True)
 				End If
 			End If
@@ -2576,13 +2576,30 @@ Type TBuildManager Extends TCallback
 	End Method
 
 	Method Bcc2SavedDependencyContractDigest:String(stamp:String)
-		Local lines:String[] = stamp.Replace("~r~n", "~n").Replace("~r", "~n").Split("~n")
-		If lines.length <> 5 Then Return ""
-		If lines[0] <> "BMXGEN 1" Or Not lines[1].StartsWith("source ") Or Not lines[2].StartsWith("options ") Or Not lines[3].StartsWith("contract ") Or lines[4].length Then Return ""
-		Local digest:String = lines[3]["contract ".length..]
+		Local lines:String[] = Bcc2GenerationStampLines(stamp)
+		Local contractIndex:Int
+		If lines.length = 5 And lines[0] = "BMXGEN 1" Then
+			contractIndex = 3
+		Else If lines.length = 6 And lines[0] = "BMXGEN 2" And lines[3].StartsWith("compiler ") Then
+			contractIndex = 4
+		Else
+			Return ""
+		End If
+		If Not lines[1].StartsWith("source ") Or Not lines[2].StartsWith("options ") Or Not lines[contractIndex].StartsWith("contract ") Or lines[contractIndex + 1].length Then Return ""
+		Local digest:String = lines[contractIndex]["contract ".length..]
 		If Not TBcc2BuildManifestCodec.IsDigest(digest) Then Return ""
 		Return digest
 	End Method
+
+	Function Bcc2GenerationStampLines:String[](stamp:String)
+		Return stamp.Replace("~r~n", "~n").Replace("~r", "~n").Split("~n")
+	End Function
+
+	Function Bcc2SavedCompilerDigest:String(stamp:String)
+		Local lines:String[] = Bcc2GenerationStampLines(stamp)
+		If lines.length < 4 Or lines[0] <> "BMXGEN 2" Or Not lines[3].StartsWith("compiler ") Then Return ""
+		Return lines[3]["compiler ".length..]
+	End Function
 
 	Method Bcc2GenerationStampMatches:Int(source:TSourceFile, stored:String, expected:String)
 		If stored = expected Then Return True
@@ -3222,7 +3239,7 @@ Type TBuildManager Extends TCallback
 		Local configuration:String = processor.Platform() + "~n" + Bcc2GenerationFingerprintOptions(source.bcc_opts)
 		If opt_source_root.length And Not source.modid And source.bcc2SourceUnitPath.length Then configuration :+ "~nsource-unit " + source.bcc2SourceUnitPath
 		If source.moduleConfig And source.moduleConfig.active Then configuration :+ "~n" + source.moduleConfig.fingerprint
-		Return "BMXGEN 1~nsource " + source.time + "~noptions " + TBcc2BuildManifestCodec.Digest(configuration) + "~n"
+		Return "BMXGEN 2~nsource " + source.time + "~noptions " + TBcc2BuildManifestCodec.Digest(configuration) + "~ncompiler " + bcc2CompilerDigest + "~n"
 	End Method
 
 	Method GetIncBinFileList(source:TSourceFile)
