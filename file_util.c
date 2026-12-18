@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <utime.h>
 #include <time.h>
 #include <stdio.h>
@@ -72,4 +73,44 @@ int bmk_atomic_replace(BBString * temporaryPath, BBString * publishedPath) {
 	bbMemFree(temporary);
 	bbMemFree(published);
 	return result;
+}
+
+/* Return the filesystem error before any other call can overwrite it. */
+BBString * bmk_remove_cache_key(BBString * path) {
+#ifdef _WIN32
+	BBChar * nativePath = bbStringToWString(path);
+	DWORD error;
+	for (int attempt = 0; ; ++attempt) {
+		if (DeleteFileW((const WCHAR *)nativePath)) {
+			error = ERROR_SUCCESS;
+			break;
+		}
+		error = GetLastError();
+		if (error != ERROR_SHARING_VIOLATION && error != ERROR_LOCK_VIOLATION) break;
+		if (attempt == 10) break;
+		Sleep(100);
+	}
+	bbMemFree(nativePath);
+	if (error == ERROR_SUCCESS || error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+		return &bbEmptyString;
+	}
+	char prefix[40];
+	snprintf(prefix, sizeof(prefix), "Win32 error %lu", (unsigned long)error);
+	WCHAR message[512];
+	DWORD length = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+		NULL, error, 0, message, sizeof(message) / sizeof(message[0]), NULL);
+	while (length && (message[length - 1] == L'\r' || message[length - 1] == L'\n')) --length;
+	if (!length) return bbStringFromCString(prefix);
+	message[length] = 0;
+	return bbStringConcat(bbStringConcat(bbStringFromCString(prefix), bbStringFromCString(": ")),
+		bbStringFromWString((const BBChar *)message));
+#else
+	char * nativePath = (char *)bbStringToUTF8String(path);
+	int error = unlink(nativePath) == 0 ? 0 : errno;
+	bbMemFree(nativePath);
+	if (!error || error == ENOENT) return &bbEmptyString;
+	char message[256];
+	snprintf(message, sizeof(message), "errno %d: %s", error, strerror(error));
+	return bbStringFromCString(message);
+#endif
 }

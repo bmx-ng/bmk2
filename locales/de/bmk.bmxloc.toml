@@ -1736,3 +1736,10 @@ name = "application.source_outside_root"
 translated = false
 text = "Application source is outside the configured source root: {path}"
 placeholders = [{ name = "path", type = "string" }]
+
+[[message]]
+id = 249
+name = "specialization.cache_key_remove_failed"
+translated = false
+text = "BMKGEN056 unable to remove the old generic object cache key {path} ({error})"
+placeholders = [{ name = "path", type = "string" }, { name = "error", type = "string" }]

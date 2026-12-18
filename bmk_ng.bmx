@@ -23,6 +23,7 @@ Import "file_util.c"
 
 Extern
 	Function bmk_atomic_replace:Int(temporaryPath:String, publishedPath:String)
+	Function bmk_remove_cache_key:String(path:String)
 	Function bmk_temporary_output_path:String(publishedPath:String)
 	Function bmk_temporary_staging_path:String(buildRoot:String)
 End Extern

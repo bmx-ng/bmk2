@@ -3159,7 +3159,8 @@ Type TBuildManager Extends TCallback
 			pendingByObject.Insert(normalizedObjectPath, work)
 			' Invalidate the old key before replacing its object, even if this build
 			' fails between native compilation and publication of the new key.
-			If FileType(keyPath) = FILETYPE_FILE And Not DeleteFile(keyPath) Then Throw TBmkMessages.SpecializationCacheKeyWriteFailed(keyPath).Render()
+			Local removalError:String = bmk_remove_cache_key(keyPath)
+			If removalError Then Throw TBmkMessages.SpecializationCacheKeyRemoveFailed(keyPath, removalError).Render()
 			CompileC sourcePath, objectPath, compileOptions + " -MMD -MF " + CQuote(work.dependencyPath) + " -MT bcc2-object"
 		Next
 
