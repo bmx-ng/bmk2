@@ -98,6 +98,8 @@ End Type
 Type TBcc2SpecializationCompileWork
 	Field objectPath:String
 	Field keyPath:String
+	Field dependencyPath:String
+	Field sourcePath:String
 	Field expectedKey:String
 	Field normalizedObjectPath:String
 End Type
@@ -486,6 +488,8 @@ Type TBuildManager Extends TCallback
 	' in this build, do not invalidate it again from a later requesting source.
 	Field ensuredBcc2SpecializationObjects:TMap = New TMap
 	Field ensuredBcc2SpecializationDirectories:TMap = New TMap
+	Field bcc2SpecializationDependencyDigests:TMap = New TMap
+	Field rebuiltBcc2SpecializationObjects:TMap = New TMap
 	Field cachedBcc2SpecializationOwners:TMap
 	Field cachedBcc2SpecializationIdentitiesByObject:TMap
 	' Manifests scheduled for replacement after a force request or compiler
@@ -733,9 +737,79 @@ Type TBuildManager Extends TCallback
 	Method IsBcc2SpecializationOwnerUsable:Int(owner:TBcc2SpecializationOwner)
 		If Not owner Or FileType(owner.objectPath) <> FILETYPE_FILE Then Return False
 		Local keyPath:String = owner.objectPath + ".bcc2key"
-		If FileType(keyPath) <> FILETYPE_FILE Then Return False
 		Local expectedPrefix:String = owner.cacheKey + "~n" + owner.contentDigest + "~n"
-		Return LoadText(keyPath).StartsWith(expectedPrefix)
+		Return Bcc2SpecializationKeyMatches(keyPath, expectedPrefix)
+	End Method
+
+	Method Bcc2SpecializationDependencyDigest:String(path:String)
+		Local digest:String = String(bcc2SpecializationDependencyDigests.ValueForKey(path))
+		If digest.length Then Return digest
+		If FileType(path) <> FILETYPE_FILE Then Return ""
+		digest = TBcc2BuildManifestCodec.FileDigest(path)
+		bcc2SpecializationDependencyDigests.Insert(path, digest)
+		Return digest
+	End Method
+
+	Method Bcc2SpecializationKeyMatches:Int(keyPath:String, expectedPrefix:String)
+		If FileType(keyPath) <> FILETYPE_FILE Then Return False
+		Local key:String = LoadText(keyPath)
+		If Not key.StartsWith(expectedPrefix) Then Return False
+		Local dependenciesMarker:String = "~nheaders-v1~n"
+		Local start:Int = key.Find(dependenciesMarker, expectedPrefix.length - 1)
+		' Older keys contain no record of the headers used to compile the object.
+		If start = -1 Then Return False
+		Local dependencies:String = key[start + dependenciesMarker.length..]
+		If Not dependencies.length Then Return True
+		If Not dependencies.EndsWith("~n") Then Return False
+		For Local dependency:String = EachIn dependencies[..dependencies.length - 1].Split("~n")
+			If dependency.length < 66 Or dependency[64] <> 32 Then Return False
+			If Bcc2SpecializationDependencyDigest(dependency[65..]) <> dependency[..64] Then Return False
+		Next
+		Return True
+	End Method
+
+	Method Bcc2SpecializationDependencyKey:String(dependencyPath:String, sourcePath:String)
+		If FileType(dependencyPath) <> FILETYPE_FILE Then Return ""
+		Local dependencies:String = LoadText(dependencyPath).Replace("~r~n", "~n").Replace("\~n", " ")
+		Local prefix:String = "bcc2-object:"
+		If Not dependencies.StartsWith(prefix) Then Return ""
+		dependencies = dependencies[prefix.length..]
+		Local endOfRule:Int = dependencies.Find("~n")
+		If endOfRule >= 0 Then dependencies = dependencies[..endOfRule]
+
+		Local key:TStringBuilder = New TStringBuilder("~nheaders-v1")
+		Local token:TStringBuilder = New TStringBuilder
+		Local foundSource:Int
+		' GCC and Clang emit makefile syntax. The explicit target keeps a Windows
+		' drive letter out of the rule delimiter, and paths can contain spaces.
+		For Local index:Int = 0 Until dependencies.length + 1
+			Local ch:Int = 32
+			If index < dependencies.length Then ch = dependencies[index]
+			Select ch
+				Case 32, 9
+					If Not token.Length() Then Continue
+					Local path:String = RealPath(token.ToString())
+					token.SetLength(0)
+					If path = sourcePath Then
+						foundSource = True
+						Continue
+					End If
+					Local digest:String = Bcc2SpecializationDependencyDigest(path)
+					If Not digest.length Then Return ""
+					key.Append("~n").Append(digest).Append(" ").Append(path)
+				Default
+					If index + 1 < dependencies.length Then
+						Local nextChar:Int = dependencies[index + 1]
+						If (ch = 92 And (nextChar = 32 Or nextChar = 9 Or nextChar = 35)) Or (ch = 36 And nextChar = 36) Then
+							ch = nextChar
+							index :+ 1
+						End If
+					End If
+					token.Append(Chr(ch))
+			End Select
+		Next
+		If Not foundSource Then Return ""
+		Return key.Append("~n").ToString()
 	End Method
 
 	Method DeduplicateBcc2Objects:TList(objects:TList, strictOwnership:Int = False)
@@ -761,11 +835,11 @@ Type TBuildManager Extends TCallback
 			If specializationIdentity.length Then
 				Local owner:TBcc2SpecializationOwner = TBcc2SpecializationOwner(ownersByIdentity.ValueForKey(specializationIdentity))
 				If owner Then
-					' A standalone bootstrap records commands before any target
+					' A standalone build script records commands before any target
 					' objects exist. Ownership is still deterministic, but native
 					' usability can only be established when the generated script
 					' runs on the destination system.
-					If Not (opt_standalone And opt_boot) And Not IsBcc2SpecializationOwnerUsable(owner) Then Throw TBmkMessages.SpecializationOwnerObjectUnavailable(owner.objectPath).Render()
+					If Not (opt_standalone And (opt_boot Or Not opt_nolog)) And Not IsBcc2SpecializationOwnerUsable(owner) Then Throw TBmkMessages.SpecializationOwnerObjectUnavailable(owner.objectPath).Render()
 					If owner.objectPath.Replace("\", "/").ToLower() <> normalizedObjectPath Then Continue
 				End If
 			End If
@@ -1236,6 +1310,8 @@ Type TBuildManager Extends TCallback
 		bcc2CompilationRequests = 0
 		bcc2ParallelCompilationBatches = 0
 		bcc2PublishedOutputDigests.Clear()
+		bcc2SpecializationDependencyDigests.Clear()
+		rebuiltBcc2SpecializationObjects.Clear()
 		bcc2SetupMillis = 0
 		bcc2EngineMillis = 0
 		bcc2ValidationMillis = 0
@@ -1429,10 +1505,11 @@ Type TBuildManager Extends TCallback
 							End If
 						Case STAGE_LINK
 							TraceBuild("object freshness begin: " + m.path)
-							Local max_obj_time:Int = m.MaxObjTime()
+							Local specializationRebuilt:Int
+							Local max_obj_time:Int = m.MaxObjTime(rebuiltBcc2SpecializationObjects, specializationRebuilt)
 							TraceBuild("object freshness end: " + m.path + "; maximum=" + max_obj_time)
 
-							If (m.requiresBuild Or max_obj_time > m.arc_time) And Not m.dontbuild Then
+							If (m.requiresBuild Or specializationRebuilt Or max_obj_time > m.arc_time) And Not m.dontbuild Then
 								Local objs:TList = New TList
 								TraceBuild("object collection begin: " + m.path)
 								m.GetObjs(objs)
@@ -1487,7 +1564,7 @@ Type TBuildManager Extends TCallback
 							End If
 							If ModuleConfigApplicationChanged(applicationConfigStamp) Then m.SetRequiresBuild(True)
 							Local shellPath:String = globals.Get("EMSCRIPTEN_SHELL_PATH")
-							If m.requiresBuild Or max_lnk_time > FileTime(opt_outfile) Or opt_all Or (shellPath.length And FileTime(shellPath) > FileTime(opt_outfile)) Then
+							If m.requiresBuild Or bcc2SpecializationCompilationObjects Or max_lnk_time > FileTime(opt_outfile) Or opt_all Or (shellPath.length And FileTime(shellPath) > FileTime(opt_outfile)) Then
 
 								' generate manifest for app
 								If opt_manifest And processor.Platform() = "win32" And opt_apptype="gui" Then
@@ -2906,6 +2983,8 @@ Type TBuildManager Extends TCallback
 		If Not work Or Not work.source Then Throw TBmkMessages.CompilerWorkResultMissing().Render()
 		Local source:TSourceFile = work.source
 		Local compatibilityRevision:Int = bcc2InterfaceFreshnessRevision
+		' Published bundles can replace headers already seen earlier in this build.
+		bcc2SpecializationDependencyDigests.Clear()
 		processor.DoCallback(source.path)
 		TBcc2BuildManifestCodec.Invalidate(source.bcc2ManifestPath)
 		source.bcc2Manifest = TBcc2BuildManifestCodec.Load(source.bcc2ManifestPath)
@@ -3013,7 +3092,7 @@ Type TBuildManager Extends TCallback
 			End If
 			Local normalizedObjectPath:String = objectPath.Replace("\", "/").ToLower()
 			Local compileOptions:String = source.GetIncludePaths() + " " + source.cc_opts + " " + source.c_opts
-			If opt_standalone And opt_boot Then
+			If opt_standalone And (opt_boot Or Not opt_nolog) Then
 				If ensuredBcc2SpecializationObjects.Contains(normalizedObjectPath) Then Continue
 				Local objectDirectory:String = ExtractDir(objectPath)
 				Local normalizedObjectDirectory:String = objectDirectory.Replace("\", "/").ToLower()
@@ -3046,7 +3125,7 @@ Type TBuildManager Extends TCallback
 			If ensuredBcc2SpecializationObjects.Contains(normalizedObjectPath) And FileType(objectPath) = FILETYPE_FILE Then Continue
 			Local keyPath:String = objectPath + ".bcc2key"
 			Local expectedKey:String = link.cacheKey + "~n" + generated.contentDigest + "~n" + TBcc2BuildManifestCodec.Digest(compileOptions)
-			If FileType(objectPath) = FILETYPE_FILE And FileType(keyPath) = FILETYPE_FILE And LoadText(keyPath) = expectedKey Then
+			If FileType(objectPath) = FILETYPE_FILE And Bcc2SpecializationKeyMatches(keyPath, expectedKey + "~n") Then
 				ensuredBcc2SpecializationObjects.Insert(normalizedObjectPath, expectedKey)
 				Continue
 			End If
@@ -3072,11 +3151,16 @@ Type TBuildManager Extends TCallback
 			Local work:TBcc2SpecializationCompileWork = New TBcc2SpecializationCompileWork
 			work.objectPath = objectPath
 			work.keyPath = keyPath
+			work.dependencyPath = processor.TemporaryOutputPath(objectPath + ".d")
+			work.sourcePath = RealPath(sourcePath)
 			work.expectedKey = expectedKey
 			work.normalizedObjectPath = normalizedObjectPath
 			pending.AddLast(work)
 			pendingByObject.Insert(normalizedObjectPath, work)
-			CompileC sourcePath, objectPath, compileOptions
+			' Invalidate the old key before replacing its object, even if this build
+			' fails between native compilation and publication of the new key.
+			If FileType(keyPath) = FILETYPE_FILE And Not DeleteFile(keyPath) Then Throw TBmkMessages.SpecializationCacheKeyWriteFailed(keyPath).Render()
+			CompileC sourcePath, objectPath, compileOptions + " -MMD -MF " + CQuote(work.dependencyPath) + " -MT bcc2-object"
 		Next
 
 		If pending.IsEmpty() Then Return
@@ -3092,10 +3176,11 @@ Type TBuildManager Extends TCallback
 			If FileType(work.objectPath) <> FILETYPE_FILE Then Throw TBmkMessages.SpecializationObjectMissing(work.objectPath).Render()
 		Next
 		For Local work:TBcc2SpecializationCompileWork = EachIn pending
-			If Not (opt_standalone And opt_boot) Then
-				If Not processor.PublishText(work.expectedKey, work.keyPath) Then Throw TBmkMessages.SpecializationCacheKeyWriteFailed(work.keyPath).Render()
-			End If
+			Local dependencyKey:String = Bcc2SpecializationDependencyKey(work.dependencyPath, work.sourcePath)
+			DeleteFile work.dependencyPath
+			If Not dependencyKey.length Or Not processor.PublishText(work.expectedKey + dependencyKey, work.keyPath) Then Throw TBmkMessages.SpecializationCacheKeyWriteFailed(work.keyPath).Render()
 			ensuredBcc2SpecializationObjects.Insert(work.normalizedObjectPath, work.expectedKey)
+			rebuiltBcc2SpecializationObjects.Insert(work.objectPath, work.objectPath)
 		Next
 		' Owner selection considers native object/key usability. Rebuild it once after
 		' this batch changes that state, rather than once for every later archive.

@@ -1041,4 +1041,6 @@ find "$module_test_root/owner.mod" -maxdepth 1 -name 'owner.release.*.i2' -type 
 cleanup_module_test
 trap - 0 HUP INT TERM
 
+sh "$(dirname -- "$0")/run_bcc2_generic_header_cache.sh" "$bmk_path" "$output_root/header-cache"
+
 echo "bmk bcc2 integration tests passed"
