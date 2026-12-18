@@ -179,22 +179,29 @@ Type TSourceFile
 	Method MaxObjTime:Int()
 		' Dependency graphs converge heavily. Keep visitation local to this query so
 		' object timestamps can still change safely between build phases.
-		Return MaxObjTimeVisited(New TMap)
+		Local specializationRebuilt:Int
+		Return MaxObjTime(Null, specializationRebuilt)
 	End Method
 
-	Method MaxObjTimeVisited:Int(visited:TMap)
+	Method MaxObjTime:Int(rebuiltObjects:TMap, specializationRebuilt:Int Var)
+		Return MaxObjTimeVisited(New TMap, rebuiltObjects, specializationRebuilt)
+	End Method
+
+	Method MaxObjTimeVisited:Int(visited:TMap, rebuiltObjects:TMap, specializationRebuilt:Int Var)
 		If visited.Contains(Self) Then Return 0
 		visited.Insert(Self, Self)
 
 		Local t:Int = obj_time
 		If bcc2Manifest Then
 			For Local link:TBcc2BuildLink = EachIn bcc2Manifest.links
-				t = Max(t, FileTime(TBcc2BuildManifestCodec.Resolve(bcc2BuildRoot, link.objectPath)))
+				Local path:String = TBcc2BuildManifestCodec.Resolve(bcc2BuildRoot, link.objectPath)
+				t = Max(t, FileTime(path))
+				If rebuiltObjects And rebuiltObjects.Contains(path) Then specializationRebuilt = True
 			Next
 		End If
 		If depsList Then
 			For Local s:TSourceFile = EachIn depsList
-				Local st:Int = s.MaxObjTimeVisited(visited)
+				Local st:Int = s.MaxObjTimeVisited(visited, rebuiltObjects, specializationRebuilt)
 				If st > t Then
 					t = st
 				End If
