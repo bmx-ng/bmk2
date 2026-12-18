@@ -1,6 +1,6 @@
 format = 1
 domain = "bmk"
-next_id = 250
+next_id = 251
 
 [ids]
 "1" = "command.unknown_operation"
@@ -252,3 +252,4 @@ next_id = 250
 "247" = "application.source_root_not_directory"
 "248" = "application.source_outside_root"
 "249" = "specialization.cache_key_remove_failed"
+"250" = "linker.response_file_write_failed"

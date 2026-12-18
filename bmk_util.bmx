@@ -208,9 +208,12 @@ Function CreateMergeArc( path$ , arc_path:String )
 		DeleteFile outputPath
 		Throw TBmkMessages.ArchiveMergeFailed(path).Render()
 	EndIf
-	If cmd And Not processor.PublishOutput(outputPath, path) Then
-		DeleteFile outputPath
-		Throw TBmkMessages.ArchiveMergedPublishFailed(path).Render()
+	If cmd Then
+		Local publicationError:String = processor.PublishOutput(outputPath, path)
+		If publicationError Then
+			DeleteFile outputPath
+			Throw TBmkMessages.ArchiveMergedPublishFailed(path).Render() + "~n" + publicationError
+		End If
 	End If
 
 End Function
@@ -236,12 +239,16 @@ Function LinkApp( path$,lnk_files:TList,makelib:Int,opts$ )
 
 	Local cmd$
 	Local files$
-	Local tmpfile$=BlitzMaxPath()+"/tmp/ld.tmp"
+	Local tmpfile:String
 	
 	Local sb:TStringBuilder = New TStringBuilder(128)
 	Local fb:TStringBuilder = New TStringBuilder(128)
 	
-	If opt_standalone tmpfile = String(globals.GetRawVar("EXEPATH")) + "/ld." + processor.AppDet() + ".txt.tmp"
+	If opt_standalone Then
+		tmpfile = String(globals.GetRawVar("EXEPATH")) + "/ld." + processor.AppDet() + ".txt.tmp"
+	Else
+		tmpfile = processor.TemporaryOutputPath(BlitzMaxPath() + "/tmp/ld.rsp")
+	End If
 	
 	If processor.Platform() = "macos" Or processor.Platform() = "osx" Then
 		sb.Append(processor.Option(processor.BuildName("gpp"), "g++"))
@@ -679,19 +686,33 @@ Function LinkApp( path$,lnk_files:TList,makelib:Int,opts$ )
 	cmd = sb.ToString()
 	files = fb.ToString()
 
-	If Not opt_standalone Then
-		Local stream:TStream=WriteStream( tmpfile )
-		stream.WriteBytes files.ToCString(),files.length
-		stream.Close
-	End If
+	Local linkResult:Int
+	Try
+		If Not opt_standalone Then
+			Local stream:TStream = WriteStream(tmpfile)
+			If Not stream Then Throw TBmkMessages.LinkerResponseFileWriteFailed(tmpfile).Render()
+			Try
+				stream.WriteString(files)
+			Finally
+				stream.Close()
+			End Try
+		End If
+		linkResult = processor.Sys(cmd)
+	Finally
+		If Not opt_standalone Then DeleteFile tmpfile
+	End Try
 
-	If processor.Sys(cmd) Then
+	If linkResult Then
 		If atomicLink Then DeleteFile linkOutputPath
 		Throw TBmkMessages.LinkerLinkFailed(publishedPath).Render()
 	End If
-	If atomicLink And Not processor.PublishOutput(linkOutputPath, publishedPath) Then
-		DeleteFile linkOutputPath
-		Throw TBmkMessages.LinkerOutputPublishFailed(publishedPath).Render()
+	If atomicLink Then
+		TraceBuild("link output publish begin: " + publishedPath)
+		Local publicationError:String = processor.PublishOutput(linkOutputPath, publishedPath)
+		If publicationError Then
+			DeleteFile linkOutputPath
+			Throw TBmkMessages.LinkerOutputPublishFailed(publishedPath).Render() + "~n" + publicationError
+		End If
 	End If
 
 	If opt_standalone

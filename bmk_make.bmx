@@ -2901,7 +2901,8 @@ Type TBuildManager Extends TCallback
 				End If
 				Local directory:String = ExtractDir(finalPath)
 				If FileType(directory) = FILETYPE_NONE And Not CreateDir(directory, True) Then Throw TBmkMessages.CompilerOutputDirectoryCreationFailed(directory).Render()
-				If Not processor.PublishCompilerOutput(stagedPath, finalPath) Then Throw TBmkMessages.CompilerStagedOutputPublishFailed(finalPath).Render()
+				Local publicationError:String = processor.PublishCompilerOutput(stagedPath, finalPath)
+				If publicationError Then Throw TBmkMessages.CompilerStagedOutputPublishFailed(finalPath).Render() + "~n" + publicationError
 				publishedPaths.Insert(key, finalPath)
 				bcc2PublishedOutputDigests.Insert(key, file.contentDigest)
 			Next
@@ -2912,7 +2913,8 @@ Type TBuildManager Extends TCallback
 		' complete new bundle on the next build.
 		For Local work:TBcc2CompileWork = EachIn works
 			Local stagedManifestPath:String = work.stagingBuildRoot + "/" + StripDir(work.source.bcc2ManifestPath)
-			If Not processor.PublishCompilerOutput(stagedManifestPath, work.source.bcc2ManifestPath) Then Throw TBmkMessages.CompilerStagedManifestPublishFailed(work.source.bcc2ManifestPath).Render()
+			Local publicationError:String = processor.PublishCompilerOutput(stagedManifestPath, work.source.bcc2ManifestPath)
+			If publicationError Then Throw TBmkMessages.CompilerStagedManifestPublishFailed(work.source.bcc2ManifestPath).Render() + "~n" + publicationError
 		Next
 	End Method
 
@@ -3830,9 +3832,10 @@ Type TArcTask
 		EndIf
 
 		Local publishStartedMillis:Int = MilliSecs()
-		If Not processor.PublishOutput(outputPath, path) Then
+		Local publicationError:String = processor.PublishOutput(outputPath, path)
+		If publicationError Then
 			DeleteFile outputPath
-			Throw TBmkMessages.ArchivePublishFailed(path).Render()
+			Throw TBmkMessages.ArchivePublishFailed(path).Render() + "~n" + publicationError
 		End If
 		Local publishMillis:Int = MilliSecs() - publishStartedMillis
 		If opt_verbose Then
