@@ -96,7 +96,14 @@ Type TBase
 End Type
 BMX
 
-build
+case "$(uname -s)" in
+	MINGW*|MSYS*|CYGWIN*)
+		lock_test=$(dirname -- "$0")/check_generic_cache_key_lock.ps1
+		powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -aw "$lock_test")" \
+			-Bmk "$(cygpath -aw "$bmk")" -AppRoot "$(cygpath -aw "$app_root")"
+		;;
+	*) build ;;
+esac
 test "$(find "$app_root/.bmx/.generics/units" -name '*.c' -type f)" = "$generic_source"
 cmp "$app_root/original.c" "$generic_source"
 check_app

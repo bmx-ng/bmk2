@@ -1043,4 +1043,13 @@ trap - 0 HUP INT TERM
 
 sh "$(dirname -- "$0")/run_bcc2_generic_header_cache.sh" "$bmk_path" "$output_root/header-cache"
 
+case "$(uname -s)" in
+	MINGW*|MSYS*|CYGWIN*)
+		lock_test=$(dirname -- "$0")/run_link_output_lock.ps1
+		powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -aw "$lock_test")" \
+			-Bmk "$(cygpath -aw "$bmk_path")"
+		;;
+	*) sh "$(dirname -- "$0")/run_link_response_isolation.sh" "$bmk_path" "$output_root/link-response-isolation" ;;
+esac
+
 echo "bmk bcc2 integration tests passed"

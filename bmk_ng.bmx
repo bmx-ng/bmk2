@@ -22,7 +22,8 @@ Import "bmk_messages.generated.bmx"
 Import "file_util.c"
 
 Extern
-	Function bmk_atomic_replace:Int(temporaryPath:String, publishedPath:String)
+	Function bmk_atomic_replace:String(temporaryPath:String, publishedPath:String)
+	Function bmk_remove_cache_key:String(path:String)
 	Function bmk_temporary_output_path:String(publishedPath:String)
 	Function bmk_temporary_staging_path:String(buildRoot:String)
 End Extern
@@ -520,7 +521,8 @@ Type TBMK
 			DeleteFile temporaryPath
 			Local res:Int = system_(cmd)
 			If res Then Return res
-			If Not PublishOutput(temporaryPath, publishedPath) Then Return -1
+			Local publicationError:String = PublishOutput(temporaryPath, publishedPath)
+			If publicationError Then Throw TBmkMessages.BuildOutputPublishFailed(publishedPath).Render() + "~n" + publicationError
 			If src.EndsWith(".bmx") Then processor.DoCallback(src)
 		End If
 		Return 0
@@ -533,10 +535,10 @@ Type TBMK
 		Return "mv -f " + CQuote(temporaryPath) + " " + CQuote(publishedPath)
 	End Method
 
-	Method PublishOutput:Int(temporaryPath:String, publishedPath:String)
+	Method PublishOutput:String(temporaryPath:String, publishedPath:String)
 		If opt_standalone And Not opt_nolog Then
 			PushLog(PublishCommand(temporaryPath, publishedPath))
-			Return True
+			Return ""
 		End If
 		Return bmk_atomic_replace(temporaryPath, publishedPath)
 	End Method
@@ -553,14 +555,15 @@ Type TBMK
 		Local temporaryPath:String = TemporaryOutputPath(publishedPath)
 		DeleteFile temporaryPath
 		If Not SaveText(content, temporaryPath) Then Return False
-		If PublishOutput(temporaryPath, publishedPath) Then Return True
+		Local publicationError:String = PublishOutput(temporaryPath, publishedPath)
+		If Not publicationError Then Return True
 		DeleteFile temporaryPath
-		Return False
+		Throw TBmkMessages.BuildOutputPublishFailed(publishedPath).Render() + "~n" + publicationError
 	End Method
 
 	' Compiler staging already resides beside the final build tree, so publish by
 	' atomic rename rather than reading and rewriting every generated file.
-	Method PublishCompilerOutput:Int(stagedPath:String, publishedPath:String)
+	Method PublishCompilerOutput:String(stagedPath:String, publishedPath:String)
 		Return bmk_atomic_replace(stagedPath, publishedPath)
 	End Method
 
@@ -1788,8 +1791,9 @@ Type TProcessTaskImpl Extends TProcessTask
 			Throw s
 		End If
 
-		If publish And Not processor.PublishOutput(obj, publish) Then
-			Throw TBmkMessages.BuildOutputPublishFailed(publish).Render()
+		If publish Then
+			Local publicationError:String = processor.PublishOutput(obj, publish)
+			If publicationError Then Throw TBmkMessages.BuildOutputPublishFailed(publish).Render() + "~n" + publicationError
 		End If
 		
 		If source.EndsWith(".bmx") Then

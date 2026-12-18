@@ -253,6 +253,8 @@ Const BMK_MSG_OPTION_SOURCE_ROOT_REQUIRES_MAKEAPP:Int = 245
 Const BMK_MSG_OPTION_SOURCE_ROOT_UNSUPPORTED_TARGET:Int = 246
 Const BMK_MSG_APPLICATION_SOURCE_ROOT_NOT_DIRECTORY:Int = 247
 Const BMK_MSG_APPLICATION_SOURCE_OUTSIDE_ROOT:Int = 248
+Const BMK_MSG_SPECIALIZATION_CACHE_KEY_REMOVE_FAILED:Int = 249
+Const BMK_MSG_LINKER_RESPONSE_FILE_WRITE_FAILED:Int = 250
 
 Type TBmkMessages
 	Function CommandUnknownOperation:TLocalisedMessage(operation:String)
@@ -998,5 +1000,11 @@ Type TBmkMessages
 	End Function
 	Function ApplicationSourceOutsideRoot:TLocalisedMessage(path:String)
 		Return TLocalisedMessage.Create("bmk", BMK_MSG_APPLICATION_SOURCE_OUTSIDE_ROOT, "Application source is outside the configured source root: {path}", [TMessageArg.Create("path", path)])
+	End Function
+	Function SpecializationCacheKeyRemoveFailed:TLocalisedMessage(path:String, error:String)
+		Return TLocalisedMessage.Create("bmk", BMK_MSG_SPECIALIZATION_CACHE_KEY_REMOVE_FAILED, "BMKGEN056 unable to remove the old generic object cache key {path} ({error})", [TMessageArg.Create("path", path), TMessageArg.Create("error", error)])
+	End Function
+	Function LinkerResponseFileWriteFailed:TLocalisedMessage(path:String)
+		Return TLocalisedMessage.Create("bmk", BMK_MSG_LINKER_RESPONSE_FILE_WRITE_FAILED, "Build Error: Failed to write linker response file {path}", [TMessageArg.Create("path", path)])
 	End Function
 End Type

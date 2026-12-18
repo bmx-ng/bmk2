@@ -1,7 +1,7 @@
 format = 1
 domain = "bmk"
 locale = "en"
-next_id = 249
+next_id = 251
 
 [[message]]
 id = 1
@@ -1736,4 +1736,18 @@ id = 248
 name = "application.source_outside_root"
 text = "Application source is outside the configured source root: {path}"
 description = "Reported when the main application source is not beneath the explicitly configured source root."
+placeholders = [{ name = "path", type = "string" }]
+
+[[message]]
+id = 249
+name = "specialization.cache_key_remove_failed"
+text = "BMKGEN056 unable to remove the old generic object cache key {path} ({error})"
+description = "Reported with the filesystem error when an old generic object cache key cannot be removed before recompiling."
+placeholders = [{ name = "path", type = "string" }, { name = "error", type = "string" }]
+
+[[message]]
+id = 250
+name = "linker.response_file_write_failed"
+text = "Build Error: Failed to write linker response file {path}"
+description = "Reported when BMK cannot open the linker input list for writing."
 placeholders = [{ name = "path", type = "string" }]
