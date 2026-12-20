@@ -460,6 +460,23 @@ cp "$fixture_dir/application_include_value_v1.bmx" "$include_root/application_in
 include_app_path="$include_root/application-include-app"
 "$bmk_path" makeapp -bcc2 -single -r -o "$include_app_path" "$include_root/application_include_app.bmx"
 test "$("$include_app_path" | tr -d '\r')" = "1"
+
+# A comment-only edit refreshes the generation stamp even when generated C
+# keeps its old timestamp. The following build must reuse that stamp.
+sleep 1
+printf "\n' Comment-only Include edit\n" >> "$include_root/application_include_value.bmx"
+include_comment_output=$("$bmk_path" makeapp -bcc2 -single -r -o "$include_app_path" "$include_root/application_include_app.bmx")
+printf '%s\n' "$include_comment_output"
+printf '%s' "$include_comment_output" | grep -q 'Processing:application_include_owner.bmx'
+include_noop_output=$("$bmk_path" makeapp -bcc2 -single -r -o "$include_app_path" "$include_root/application_include_app.bmx")
+printf '%s\n' "$include_noop_output"
+if printf '%s' "$include_noop_output" | grep -Eq 'Processing:application_include_(app|owner)\.bmx'
+then
+	echo "unchanged build regenerated a source after a comment-only Include edit" >&2
+	exit 1
+fi
+test "$("$include_app_path" | tr -d '\r')" = "1"
+
 sleep 1
 cp "$fixture_dir/application_include_value_v2.bmx" "$include_root/application_include_value.bmx"
 include_update_output=$("$bmk_path" makeapp -bcc2 -single -r -o "$include_app_path" "$include_root/application_include_app.bmx")
