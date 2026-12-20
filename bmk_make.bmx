@@ -2043,9 +2043,11 @@ Type TBuildManager Extends TCallback
 						parentSource.deps.Insert(dependencyPath, s.deps.ValueForKey(dependencyPath))
 					Next
 
-					' update our time to latest included time
-					' use gen_time as threshold so changes made between the last code generation and compilation are caught
-					If s.time > parentSource.gen_time Then
+					' BCC2 compares the effective time to the saved generation stamp.
+					' The generated C or header may be unchanged and keep its old mtime.
+					If UseBcc2ForSource(parentSource) Then
+						parentSource.time = Max(parentSource.time, s.time)
+					Else If s.time > parentSource.gen_time Then
 						If s.time > parentSource.time Then
 							parentSource.time = s.time
 						End If
