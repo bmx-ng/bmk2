@@ -22,12 +22,18 @@ Import "bmk_messages.generated.bmx"
 Import "file_util.c"
 
 Extern
+	Function bmk_copy_native_file:String(src:String, dest:String)
 	Function bmk_atomic_replace:String(temporaryPath:String, publishedPath:String)
 	Function bmk_remove_cache_key:String(path:String)
 	Function bmk_temporary_output_path:String(publishedPath:String)
 	Function bmk_temporary_staging_path:String(buildRoot:String)
 End Extern
 
+
+?win32
+' The Lua command templates must preserve paths and compiler options in both directions.
+LuaSetUTF8(True)
+?
 
 Global processor:TBMK = New TBMK
 Global globals:TBMKGlobals = New TBMKGlobals
@@ -50,6 +56,38 @@ globals.SetVar("cpp_opts", New TOptionVariable)
 Function LoadBMK(path:String, required:Int = False)
 	processor.LoadBMK(path, required)
 End Function
+
+' GCC 15 accepts UTF-8 source paths, but MinGW as, ld and ar still use
+' the Windows ANSI code page. Keep the real project paths in the build graph.
+Function NeedsNativeStaging:Int(path:String)
+?win32
+	If Not opt_standalone And processor.Platform() = "win32" Then
+		For Local i:Int = 0 Until path.Length
+			If path[i] > 127 Then Return True
+		Next
+	End If
+?
+	Return False
+End Function
+
+Type TNativeInputs
+	Field copies:TList = New TList
+
+	Method Prepare:String(path:String)
+		If path.StartsWith("-") Or Not NeedsNativeStaging(path) Then Return path
+		Local staged:String = processor.TemporaryOutputPath(path) + "." + ExtractExt(path)
+		Local failure:String = bmk_copy_native_file(path, staged)
+		If failure Then Throw TBmkMessages.BuildOutputPublishFailed(path).Render() + "~n" + failure
+		copies.AddLast(staged)
+		Return staged
+	End Method
+
+	Method Cleanup()
+		For Local path:String = EachIn copies
+			DeleteFile path
+		Next
+	End Method
+End Type
 
 ' this is the core bmk processor.
 Type TBMK
@@ -520,7 +558,10 @@ Type TBMK
 ?
 			DeleteFile temporaryPath
 			Local res:Int = system_(cmd)
-			If res Then Return res
+			If res Then
+				DeleteFile temporaryPath
+				Return res
+			End If
 			Local publicationError:String = PublishOutput(temporaryPath, publishedPath)
 			If publicationError Then Throw TBmkMessages.BuildOutputPublishFailed(publishedPath).Render() + "~n" + publicationError
 			If src.EndsWith(".bmx") Then processor.DoCallback(src)
@@ -540,10 +581,26 @@ Type TBMK
 			PushLog(PublishCommand(temporaryPath, publishedPath))
 			Return ""
 		End If
+		' Staging may be on a different volume. Publish from a sibling file so
+		' the final replacement is still atomic and uses the normal lock retries.
+		If NeedsNativeStaging(publishedPath) And ExtractDir(temporaryPath) <> ExtractDir(publishedPath) Then
+			Local sibling:String = bmk_temporary_output_path(publishedPath)
+			Try
+				Local failure:String = bmk_copy_native_file(temporaryPath, sibling)
+				If failure Then Return failure
+				Return bmk_atomic_replace(sibling, publishedPath)
+			Finally
+				DeleteFile temporaryPath
+				DeleteFile sibling
+			End Try
+		End If
 		Return bmk_atomic_replace(temporaryPath, publishedPath)
 	End Method
 
 	Method TemporaryOutputPath:String(publishedPath:String)
+		If NeedsNativeStaging(publishedPath) Then
+			Return bmk_temporary_output_path(BlitzMaxPath() + "/tmp/native")
+		End If
 		Return bmk_temporary_output_path(publishedPath)
 	End Method
 
@@ -552,7 +609,7 @@ Type TBMK
 	End Method
 
 	Method PublishText:Int(content:String, publishedPath:String)
-		Local temporaryPath:String = TemporaryOutputPath(publishedPath)
+		Local temporaryPath:String = bmk_temporary_output_path(publishedPath)
 		DeleteFile temporaryPath
 		If Not SaveText(content, temporaryPath) Then Return False
 		Local publicationError:String = PublishOutput(temporaryPath, publishedPath)
@@ -1787,6 +1844,7 @@ Type TProcessTaskImpl Extends TProcessTask
 ?
 		TraceBuild("native task process end: " + source + ", result=" + res + ", elapsed=" + (MilliSecs() - started) + " ms")
 		If res Then
+			If publish Then DeleteFile obj
 			Local s:String = "Build Error: failed to compile (" + res + ") " + source
 			Throw s
 		End If

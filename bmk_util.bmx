@@ -219,6 +219,15 @@ Function CreateMergeArc( path$ , arc_path:String )
 End Function
 
 Function LinkApp( path$,lnk_files:TList,makelib:Int,opts$ )
+	Local inputs:TNativeInputs = New TNativeInputs
+	Try
+		LinkAppWithInputs(path, lnk_files, makelib, opts, inputs)
+	Finally
+		inputs.Cleanup()
+	End Try
+End Function
+
+Function LinkAppWithInputs(path:String, lnk_files:TList, makelib:Int, opts:String, inputs:TNativeInputs)
 
 	If processor.Platform() = "ios" Then
 
@@ -442,7 +451,8 @@ Function LinkApp( path$,lnk_files:TList,makelib:Int,opts$ )
 		EndIf
 	
 		Local xpmanifest$
-		For Local f$=EachIn lnk_files
+		For Local filePath:String = EachIn lnk_files
+			Local f:String = inputs.Prepare(filePath)
 			Local t$=CQuote( f )
 			If processor.HasClang() Then
 				If f.StartsWith("-l") Then
