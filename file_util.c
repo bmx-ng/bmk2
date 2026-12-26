@@ -10,7 +10,15 @@
 #endif
 #include "brl.mod/blitz.mod/blitz.h"
 
-static unsigned long bmk_temporary_output_counter;
+static unsigned long bmk_next_output_id(void) {
+#ifdef _WIN32
+	static volatile LONG counter;
+	return (unsigned long)InterlockedIncrement(&counter);
+#else
+	static unsigned long counter;
+	return ++counter;
+#endif
+}
 
 BBString * bmk_temporary_output_path(BBString * publishedPath) {
 	char * published = (char *)bbStringToUTF8String(publishedPath);
@@ -21,7 +29,7 @@ BBString * bmk_temporary_output_path(BBString * publishedPath) {
 #else
 	unsigned long processId = (unsigned long)getpid();
 #endif
-	unsigned long ordinal = ++bmk_temporary_output_counter;
+	unsigned long ordinal = bmk_next_output_id();
 	snprintf(temporary, capacity, "%s.bmk-tmp-%lu-%lu", published, processId, ordinal);
 	BBString * result = bbStringFromUTF8String((const unsigned char *)temporary);
 	bbMemFree(temporary);
@@ -38,7 +46,7 @@ BBString * bmk_temporary_staging_path(BBString * buildRoot) {
 #else
 	unsigned long processId = (unsigned long)getpid();
 #endif
-	unsigned long ordinal = ++bmk_temporary_output_counter;
+	unsigned long ordinal = bmk_next_output_id();
 	snprintf(temporary, capacity, "%s/.s-%lx-%lx", root, processId, ordinal);
 	BBString * result = bbStringFromUTF8String((const unsigned char *)temporary);
 	bbMemFree(temporary);
@@ -98,6 +106,25 @@ static BBString * bmk_file_error(int error) {
 	return bbStringFromCString(message);
 }
 #endif
+
+BBString * bmk_copy_native_file(BBString *src, BBString *dest) {
+#ifdef _WIN32
+	BBChar *from = bbStringToWString(src);
+	BBChar *to = bbStringToWString(dest);
+	DWORD error = ERROR_SUCCESS;
+	if (!CopyFileW((const WCHAR *)from, (const WCHAR *)to, TRUE)) {
+		error = GetLastError();
+	} else {
+		/* A staged copy of a read-only library must still be removable. */
+		SetFileAttributesW((const WCHAR *)to, FILE_ATTRIBUTE_NORMAL);
+	}
+	bbMemFree(from);
+	bbMemFree(to);
+	return error ? bmk_file_error(error) : &bbEmptyString;
+#else
+	return bmk_file_error(ENOSYS);
+#endif
+}
 
 BBString * bmk_atomic_replace(BBString * temporaryPath, BBString * publishedPath) {
 #ifdef _WIN32

@@ -3155,7 +3155,7 @@ Type TBuildManager Extends TCallback
 			Local work:TBcc2SpecializationCompileWork = New TBcc2SpecializationCompileWork
 			work.objectPath = objectPath
 			work.keyPath = keyPath
-			work.dependencyPath = processor.TemporaryOutputPath(objectPath + ".d")
+			work.dependencyPath = bmk_temporary_output_path(objectPath + ".d")
 			work.sourcePath = RealPath(sourcePath)
 			work.expectedKey = expectedKey
 			work.normalizedObjectPath = normalizedObjectPath
@@ -3731,6 +3731,15 @@ Type TArcTask
 	End Method
 
 	Method CreateArc:Object()
+		Local inputs:TNativeInputs = New TNativeInputs
+		Try
+			Return CreateArcWithInputs(inputs)
+		Finally
+			inputs.Cleanup()
+		End Try
+	End Method
+
+	Method CreateArcWithInputs:Object(inputs:TNativeInputs)
 		Local startedMillis:Int = MilliSecs()
 		Local prepareMillis:Int = readyMillis - announcedMillis
 		Local waitMillis:Int = startedMillis - readyMillis
@@ -3745,7 +3754,7 @@ Type TArcTask
 			Local responsePath:String = processor.TemporaryOutputPath(path) + ".objects.rsp"
 			Local response:TStringBuilder = New TStringBuilder(4096)
 			For t = EachIn oobjs
-				Local objectPath:String = t.Replace("\", "/")
+				Local objectPath:String = inputs.Prepare(t).Replace("\", "/")
 				response.Append(CQuote(objectPath)).Append("~n")
 			Next
 			DeleteFile responsePath
