@@ -96,6 +96,8 @@ then
 	exit 1
 fi
 
+sh "$(dirname -- "$0")/run_bcc2_shared_import.sh" "$canonical_sdk/bin/bmk" "$output_root/shared-import"
+
 # Application sources are confined to the main source directory by default.
 # An explicit source root may safely widen that boundary without allowing
 # source-unit or generated-header paths to retain parent traversal components.

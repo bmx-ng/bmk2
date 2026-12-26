@@ -1,3 +1,7 @@
+## [4.14] - 2026-12-26
+### Fixed
+ - Switching between applications that import the same BlitzMax source file now rebuilds it when the application identity or relative source path changes. This prevents link errors caused by reusing another application's symbols.
+
 ## [4.13] - 2026-12-18
 ### Fixed
  - Incremental builds recompile generic objects when an included C header changes, including when a module changes an inherited field layout.

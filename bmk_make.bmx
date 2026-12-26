@@ -3327,7 +3327,10 @@ Type TBuildManager Extends TCallback
 
 	Method Bcc2GenerationStamp:String(source:TSourceFile)
 		Local configuration:String = processor.Platform() + "~n" + Bcc2GenerationFingerprintOptions(source.bcc_opts)
-		If opt_source_root.length And Not source.modid And source.bcc2SourceUnitPath.length Then configuration :+ "~nsource-unit " + source.bcc2SourceUnitPath
+		' Different applications can share a quoted source's output paths, but
+		' bcc2 names its symbols using the owning application and relative unit.
+		If source.bcc2ApplicationSource Then configuration :+ "~napplication " + source.bcc2SourceModuleName
+		If (source.bcc2ApplicationSource Or opt_source_root.length) And Not source.modid And source.bcc2SourceUnitPath.length Then configuration :+ "~nsource-unit " + source.bcc2SourceUnitPath
 		If source.moduleConfig And source.moduleConfig.active Then configuration :+ "~n" + source.moduleConfig.fingerprint
 		Return "BMXGEN 2~nsource " + source.time + "~noptions " + TBcc2BuildManifestCodec.Digest(configuration) + "~ncompiler " + bcc2CompilerDigest + "~n"
 	End Method
